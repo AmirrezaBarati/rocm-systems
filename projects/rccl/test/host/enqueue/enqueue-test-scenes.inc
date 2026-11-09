@@ -261,4 +261,96 @@ struct RedOpComm {
   ~RedOpComm() { delete[] storage->userRedOps; }
   ncclComm* get() { return storage.get(); }
 };
+// Widened direct P2P (RCCL_P2P_DIRECT_MAX_CHANNELS); used by p2p-add-to-plan.inc and p2p-schedule.inc.
+// Rank 0 of 4 on one host, 64 channels per peer out of 256, widening to 128. In round 3 it sends
+// to rank 3 and receives from rank 1; the widened tile of that round (channels 128-255) overlaps
+// its per-peer tile (channels 192-255).
+struct WidenedP2pScene {
+  static constexpr int kRanks = 4;
+  static constexpr int kChannelsPerPeer = 64;
+  static constexpr int kP2pChannels = kRanks * kChannelsPerPeer;
+  static constexpr int kWideChannels = 128;
+  static constexpr int kRound = 3;
+  static constexpr int kSendRank = kRound;
+  static constexpr int kRecvRank = (kRanks - kRound) % kRanks;
+
+  BatchPlanComm bp{/*nNodes=*/1, /*cudaArch=*/942};
+  std::unique_ptr<ncclTopoSystem> topo{new ncclTopoSystem{}};
+  std::vector<ncclComm::P2pSchedulePair> rounds = std::vector<ncclComm::P2pSchedulePair>(kRanks);
+  std::vector<ncclKernelPlanner::Peer> plannerPeers = std::vector<ncclKernelPlanner::Peer>(kRanks);
+  std::vector<ncclChannelPeer> channelPeers = std::vector<ncclChannelPeer>(kRanks);
+  std::vector<ncclChannelPeer*> peerSlots = std::vector<ncclChannelPeer*>(kRanks);
+  std::vector<ncclPeerInfo> peerInfo = std::vector<ncclPeerInfo>(kRanks);
+  ncclTaskP2p send{};
+  ncclTaskP2p recv{};
+  char sendBuf[8]{};
+  char recvBuf[8]{};
+  WidenedP2pScene(ncclFunc_t sendApi, ssize_t sendBytes, ncclFunc_t recvApi, ssize_t recvBytes) {
+    InstallSendRecvDevFuncIds();
+    SetParam("RCCL_P2P_DIRECT_MAX_CHANNELS", kWideChannels);
+    ncclComm* c = bp.c();
+    c->rank = 0;
+    c->nRanks = kRanks;
+    c->p2pnChannels = kP2pChannels;
+    c->p2pnChannelsPerPeer = kChannelsPerPeer;
+    c->p2pChannelShiftSize = 0;
+    c->p2pChunkSize = 512 << 10;
+    c->buffSizes[NCCL_PROTO_SIMPLE] = 4 << 20;
+    c->workArgsBytes = sizeof(ncclDevKernelArgs) + kP2pChannels * sizeof(ncclDevWorkBatch);
+    SetSingleGpuArch(topo.get(), "gfx942");
+    c->topo = topo.get();
+    for (int r = 0; r < kRanks; ++r) {
+      rounds[r].sendRank = r;
+      rounds[r].recvRank = (kRanks - r) % kRanks;
+      channelPeers[r].send[1].transportComm = &p2pTransport.send;
+      channelPeers[r].recv[1].transportComm = &p2pTransport.recv;
+      peerSlots[r] = &channelPeers[r];
+    }
+    c->p2pSchedule = rounds.data();
+    c->planner.peers = plannerPeers.data();
+    c->peerInfo = peerInfo.data();
+    for (int ch = 0; ch < kP2pChannels; ++ch) c->channels[ch].peers = peerSlots.data();
+
+    send.func = ncclFuncSend;
+    send.collAPI = sendApi;
+    send.root = kSendRank;
+    send.bytes = sendBytes;
+    send.buff = sendBuf;
+    send.maxCTAs = MAXCHANNELS;
+    recv.func = ncclFuncRecv;
+    recv.collAPI = recvApi;
+    recv.root = kRecvRank;
+    recv.bytes = recvBytes;
+    recv.buff = recvBuf;
+    recv.maxCTAs = MAXCHANNELS;
+  }
+
+  ncclResult_t add(bool* recvFirst = nullptr) {
+    struct ncclTaskP2p* tasks[2] = {&recv, &send};
+    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/kChannelsPerPeer, /*nChannelsMax=*/kChannelsPerPeer, kRound,
+                        kSendRank, sendBuf, send.bytes, kRecvRank, recvBuf, recv.bytes, /*sendOpCount=*/0,
+                        /*recvOpCount=*/0, tasks, MAXCHANNELS, recvFirst);
+  }
+
+  ncclResult_t schedule(ssize_t inArgsBytes) {
+    ncclComm* c = bp.c();
+    ncclIntruQueueEnqueue(&plannerPeers[kSendRank].sendQueue, &send);
+    ncclIntruQueueEnqueue(&plannerPeers[kRecvRank].recvQueue, &recv);
+    c->planner.nTasksP2p = 2;
+    c->planner.nTasksP2pSend = 1;
+    c->planner.nTasksP2pRecv = 1;
+    ncclKernelPlanBudget budget = MakeBudget(inArgsBytes, /*out=*/ssize_t(1) << 30);
+    int epoch = 0, round = 0;
+    return scheduleP2pTasksToPlan(c, &epoch, &round, bp.p(), &budget);
+  }
+
+  std::vector<ncclDevWorkP2p*> works() {
+    std::vector<ncclDevWorkP2p*> out;
+    for (auto* node = bp.p()->workQueue.head; node != nullptr; node = node->next) {
+      if (node->workType == ncclDevWorkTypeP2p) out.push_back(reinterpret_cast<ncclDevWorkP2p*>(node + 1));
+    }
+    return out;
+  }
+};
+
 }  // namespace
