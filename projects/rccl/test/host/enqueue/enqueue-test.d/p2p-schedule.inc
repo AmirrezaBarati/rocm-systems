@@ -365,6 +365,15 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalTinyDirectionsKeepOneNarrowWork) {
   ASSERT_EQ(1u, sc.works().size());
 }
 
+TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalPotentiallyWideDirectionsReserveSplit) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(4) << 20);
+  sc.bp.p()->nWorkBatches = 317;
+
+  ASSERT_EQ(ncclSuccess, sc.schedule(508 * kBatch));
+  EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "the split round must wait for a fresh plan";
+  EXPECT_EQ(317, sc.bp.p()->nWorkBatches);
+}
+
 TEST_F(EnqueueMicrotest, ScheduleP2p_EqualSizeMixedNetP2p_ReservesBothTiles) {
   // Both direct tasks have a 128-channel policy cap and equal sizes, but the send connector is
   // NET and is reduced to the 64-channel per-peer tile inside addP2pToPlan. The receive remains

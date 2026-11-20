@@ -281,6 +281,8 @@ struct WidenedP2pScene {
   std::vector<ncclChannelPeer> channelPeers = std::vector<ncclChannelPeer>(kRanks);
   std::vector<ncclChannelPeer*> peerSlots = std::vector<ncclChannelPeer*>(kRanks);
   std::vector<ncclPeerInfo> peerInfo = std::vector<ncclPeerInfo>(kRanks);
+  std::vector<channelMasks> connectSend = std::vector<channelMasks>(kRanks * NCCL_MAX_CONNS);
+  std::vector<channelMasks> connectRecv = std::vector<channelMasks>(kRanks * NCCL_MAX_CONNS);
   ncclTaskP2p send{};
   ncclTaskP2p recv{};
   char sendBuf[8]{};
@@ -309,6 +311,10 @@ struct WidenedP2pScene {
     c->p2pSchedule = rounds.data();
     c->planner.peers = plannerPeers.data();
     c->peerInfo = peerInfo.data();
+    c->connectSend = connectSend.data();
+    c->connectRecv = connectRecv.data();
+    for (int type = 0; type < ncclGroupTaskTypeNum; ++type)
+      c->groupNext[type] = reinterpret_cast<ncclComm*>(NCCL_COMM_GROUP_INVALID);
     for (int ch = 0; ch < kP2pChannels; ++ch) c->channels[ch].peers = peerSlots.data();
 
     send.func = ncclFuncSend;
@@ -323,6 +329,24 @@ struct WidenedP2pScene {
     recv.bytes = recvBytes;
     recv.buff = recvBuf;
     recv.maxCTAs = MAXCHANNELS;
+  }
+  ~WidenedP2pScene() {
+    for (int type = 0; type < ncclGroupTaskTypeNum; ++type) ncclGroupCommHead[type] = nullptr;
+  }
+
+  ncclResult_t append(ncclFunc_t func, int peer, size_t bytes) {
+    ncclInfo info{};
+    info.comm = bp.c();
+    info.coll = func;
+    info.op = ncclSum;
+    info.datatype = ncclInt8;
+    info.count = bytes;
+    info.chunkSteps = 1;
+    info.sliceSteps = 1;
+    info.decision.algo = NCCL_ALGO_UNDEF;
+    info.recvbuff = func == ncclFuncSend ? static_cast<void*>(sendBuf) : static_cast<void*>(recvBuf);
+    info.root = peer;
+    return p2pTaskAppend(bp.c(), &info, func, func, info.recvbuff, info.count, info.datatype, peer, /*allowUB=*/true);
   }
 
   ncclResult_t add(bool* recvFirst = nullptr) {
