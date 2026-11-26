@@ -18,7 +18,7 @@ struct PreparedArtifact {
 prepare(std::span<const uint8_t> original, const TargetProfile &target, std::string_view entry,
         InputError &error, FlatPolicy flat_policy = FlatPolicy::Likely,
         SiteSelection site_selection = {}, WorkgroupSelection workgroups = {},
-        CellSelection cells = {});
+        CellSelection cells = {}, uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
 struct PreparedImageArtifact {
   ImageFacts facts;
@@ -30,7 +30,8 @@ struct PreparedImageArtifact {
 prepare_image(std::span<const uint8_t> original, const TargetProfile &target,
               std::span<const std::string_view> entries, InputError &error,
               FlatPolicy flat_policy = FlatPolicy::Likely, SiteSelection site_selection = {},
-              WorkgroupSelection workgroups = {}, CellSelection cells = {});
+              WorkgroupSelection workgroups = {}, CellSelection cells = {},
+              uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
 /// @brief Validate shared images/CFG/maps and analysis-specific preservation.
 /// @details Verify image identity, descriptor/note resources, branch boundaries,

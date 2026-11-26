@@ -35,12 +35,15 @@ inline constexpr std::string_view kMvpOptions =
     "loop-lane-bank=ctz-mod4;sync-"
     "quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;mask64;address-groups-per-"
     "site=4;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
-// Software record slots for distinct effective LDS address groups per wave/site.
-// Acyclic accesses fill sequential slots; lanes beyond four groups cause loss.
+// Default number of software record slots for distinct effective LDS address groups per wave/site.
+// Acyclic accesses fill sequential slots; lanes beyond the quota cause loss.
 // Repeated accesses instead claim immutable lane-based banks, where a collision
 // can lose a representative before every bank is occupied. Neither policy
 // describes the GPU's hardware LDS banks.
 inline constexpr uint32_t kAddressGroupsPerSite = 4;
+constexpr bool supported_address_quota(uint32_t quota) {
+  return quota == kAddressGroupsPerSite || quota == 8;
+}
 inline constexpr uint32_t kReportHeaderBytes = 64;
 inline constexpr uint32_t kRowHeaderBytes = 64;
 inline constexpr uint32_t kAccessRecordBytes = 64;
@@ -50,11 +53,12 @@ inline constexpr uint32_t kSyncCapacity = 16;
 inline constexpr uint32_t kWorkgroupCapacity = 16;
 inline constexpr uint32_t kWorkgroupIdTtmp9Selector = 108 + 9;
 
-constexpr uint64_t sync_offset(uint64_t sites) {
-  return kRowHeaderBytes + sites * kAddressGroupsPerSite * kAccessRecordBytes;
+constexpr uint64_t sync_offset(uint64_t sites, uint32_t quota = kAddressGroupsPerSite) {
+  return kRowHeaderBytes + sites * quota * kAccessRecordBytes;
 }
-constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers) {
-  return sync_offset(sites) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
+constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers,
+                                    uint32_t quota = kAddressGroupsPerSite) {
+  return sync_offset(sites, quota) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
 }
 inline constexpr std::array<KernargExtensionPayloadLayout, 1> kContextPointerPayloads = {
     {{.size = sizeof(uint64_t), .alignment = alignof(uint64_t)}}};
@@ -351,6 +355,8 @@ public:
   std::vector<SiteFacts> sites;
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
+  // The saved options identity fixes the quota, including four for earlier recordings.
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};
@@ -391,7 +397,8 @@ initialize_transport(const Manifest &manifest, const LaunchDimensions &dimension
                      uint64_t report_address, util::DiagnosticEmitter diagnostic = {});
 
 [[nodiscard]] Digest digest(std::span<const uint8_t> bytes);
-[[nodiscard]] Digest mvp_options_digest(FlatPolicy policy = FlatPolicy::Likely);
+[[nodiscard]] Digest mvp_options_digest(FlatPolicy policy = FlatPolicy::Likely,
+                                        uint32_t quota = kAddressGroupsPerSite);
 [[nodiscard]] std::optional<FlatPolicy> saved_flat_policy(const Digest &options);
 
 [[nodiscard]] Result validate_manifest(const Manifest &manifest,

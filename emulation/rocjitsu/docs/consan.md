@@ -406,7 +406,7 @@ Range admission checks bounds by subtraction before calculating ends. Diagnosis
 sweeps checked ranges, retaining grouped counts for identical ranges, excluding
 Read/Read and same-wave pairs, and treating adjacent ranges as disjoint. Natural
 alignment and the admitted widths bound active range shapes. Widths share the
-same four-address-group quota, loss rules, exact collision masks, and qualified
+same per-site address-group quota, loss rules, exact collision masks, and qualified
 barrier certificates. The compatibility token/options reject older b32-only
 producer interpretations and target-specific width restrictions.
 
@@ -468,13 +468,22 @@ For a conflicting cross-wave pair, the result is:
 
 ### Bounded recording and coverage
 
-Recording retains representatives within fixed storage. In repeated profiles,
-each wave and site has four immutable access banks. An address group selects
-`ctz(mask) % 4`, using its lowest active lane; the first record claims that bank.
-Later attempts count as loss even if another bank is empty. Thus four banks do
-not guarantee four iterations: repeated lane-0 accesses all select bank zero.
-Other sites retain their own capacity. A probe also examines at most four
-distinct addresses per instruction.
+Prepare selects the number of address groups retained per wave and access site.
+The default is four. Use `--address-groups-per-site=8` when an earlier capture
+reports address-group exhaustion and the additional storage is appropriate for
+the investigation. Explicit `4` selects the default. The artifact records the
+resolved quota, and replay reports it as `address_groups_per_site` on each
+selected entry. Earlier captures use four.
+
+For an acyclic instruction, the probe records the first G distinct addresses.
+For a repeated instruction, the lowest active lane of each address group
+selects an immutable bank with `ctz(mask) % G`. The first record claims that
+bank. A later group mapped to the same bank counts as loss even if other
+banks are empty. Increasing G leaves repeated lane-0 accesses in bank zero.
+
+Moving from four to eight slots adds 256 bytes per site per wave row. For
+example, two sites and two waves with no barriers use 1,216 bytes at four
+and 2,240 bytes at eight. A report that exceeds the size limit is rejected.
 
 Each wave separately retains its first sixteen barrier completions. Later
 barriers continue executing and contribute synchronization loss without

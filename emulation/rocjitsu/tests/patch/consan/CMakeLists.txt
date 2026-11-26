@@ -335,10 +335,15 @@ if(TARGET consan_hsa_runner)
         set(_plugin hsa_consan_testable)
         set(_statistics --test-statistics)
         set(_variant_name)
-        if(variant STREQUAL "production")
+        set(_quota_options)
+        if(variant MATCHES "^production(8)?$")
             set(_plugin hsa_consan)
             set(_statistics)
             set(_variant_name Production)
+            if(variant STREQUAL "production8")
+                set(_variant_name ProductionG8)
+                set(_quota_options --address-groups-per-site 8)
+            endif()
         elseif(NOT variant STREQUAL "testable")
             message(FATAL_ERROR "Unknown ConSan plugin variant: ${variant}")
         endif()
@@ -413,7 +418,7 @@ if(TARGET consan_hsa_runner)
                 ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --case ${_case} --target ${gpu}
                 --wave-size ${wave_size} --threads ${threads} --fixture-kind
                 ${kind} ${_entry_options} ${_signal_options}
-                ${_execution_options} ${_geometry_options}
+                ${_execution_options} ${_geometry_options} ${_quota_options}
         )
         set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
         if(environment STREQUAL "Sim")
@@ -496,11 +501,17 @@ if(TARGET consan_hsa_runner)
                         ${_case} ${_threads} production analysis
                     )
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                    preset_higher ${_threads} production8 analysis
+                )
                 foreach(_case IN ITEMS cell_overlap cell_dual)
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         ${_case} ${_threads} production analysis
                     )
                 endforeach()
+                consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                    cell_dual ${_threads} production8 analysis
+                )
                 consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                     cell_ordered ${_threads} production analysis 2
                 )
@@ -510,6 +521,9 @@ if(TARGET consan_hsa_runner)
                     )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
                         cell_transpose_loss ${_wave_size} production analysis
+                    )
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} assembly
+                        cell_transpose_loss ${_wave_size} production8 analysis
                     )
                 endif()
                 if(_gpu STREQUAL "gfx1250")
@@ -570,6 +584,11 @@ if(TARGET consan_hsa_runner)
                 )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_scenario} ${_threads} production analysis
+                    )
+                endforeach()
+                foreach(_scenario IN LISTS _recording_cases)
+                    consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
+                        ${_scenario} ${_threads} production8 analysis
                     )
                 endforeach()
                 foreach(

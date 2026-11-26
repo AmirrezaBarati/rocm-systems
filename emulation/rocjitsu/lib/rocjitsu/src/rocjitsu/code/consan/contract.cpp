@@ -128,14 +128,29 @@ Digest flat_options_digest(FlatPolicy policy, bool uniform_store_proofs) {
   return hash.finish();
 }
 
-std::optional<FlatPolicy> uniform_store_profile(const Digest &options) {
-  static const Digest likely = mvp_options_digest(FlatPolicy::Likely);
-  static const Digest strict = mvp_options_digest(FlatPolicy::Strict);
-  if (options == likely)
-    return FlatPolicy::Likely;
-  if (options == strict)
-    return FlatPolicy::Strict;
-  return std::nullopt;
+struct RecordingProfile {
+  FlatPolicy flat;
+  uint32_t quota;
+  Digest options;
+};
+
+const RecordingProfile *uniform_store_profile(const Digest &options) {
+  static const std::array profiles = {
+      RecordingProfile{FlatPolicy::Likely, 4, mvp_options_digest(FlatPolicy::Likely, 4)},
+      RecordingProfile{FlatPolicy::Strict, 4, mvp_options_digest(FlatPolicy::Strict, 4)},
+      RecordingProfile{FlatPolicy::Likely, 8, mvp_options_digest(FlatPolicy::Likely, 8)},
+      RecordingProfile{FlatPolicy::Strict, 8, mvp_options_digest(FlatPolicy::Strict, 8)}};
+  for (const RecordingProfile &profile : profiles) {
+    if (profile.options == options)
+      return &profile;
+  }
+  return nullptr;
+}
+
+// All earlier admitted profiles used four slots. validate_manifest rejects unknown identities.
+uint32_t quota_from_options(const Digest &options) {
+  const RecordingProfile *profile = uniform_store_profile(options);
+  return profile ? profile->quota : kAddressGroupsPerSite;
 }
 
 } // namespace
@@ -146,11 +161,21 @@ Digest digest(std::span<const uint8_t> bytes) {
   return hash.finish();
 }
 
-Digest mvp_options_digest(FlatPolicy policy) { return flat_options_digest(policy, true); }
+Digest mvp_options_digest(FlatPolicy policy, uint32_t quota) {
+  const Digest base = flat_options_digest(policy, true);
+  if (quota == kAddressGroupsPerSite)
+    return base;
+  if (quota != 8)
+    return {};
+  util::Sha256 hash;
+  hash.update("consan-options-derived-v1;address-groups-per-site=8;loop-lane-bank=ctz-mod8;base=");
+  hash.update(base.data(), base.size());
+  return hash.finish();
+}
 
 std::optional<FlatPolicy> saved_flat_policy(const Digest &options) {
-  if (const std::optional<FlatPolicy> policy = uniform_store_profile(options))
-    return policy;
+  if (const RecordingProfile *profile = uniform_store_profile(options))
+    return profile->flat;
   static const Digest likely = flat_options_digest(FlatPolicy::Likely, false);
   static const Digest strict = flat_options_digest(FlatPolicy::Strict, false);
   if (options == likely)
@@ -220,6 +245,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "empty image or unsupported target, ABI, scope or options";
   }
 
+  if (manifest.address_groups_per_site != quota_from_options(manifest.options))
+    return diagnostic.emit() << "address-group quota differs from saved options identity";
   const EntryFacts &entry = manifest.entry;
   if (!make_kernarg_extension_layout(entry.original_kernarg_bytes, kContextPointerPayloads)) {
     return diagnostic.emit() << "wrapper exceeds descriptor size field";
@@ -363,7 +390,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                                   manifest.prepared_text_bytes) ||
         !util::is_range_in_bounds(site.probe_offset, site.probe_size,
                                   manifest.prepared_text_bytes) ||
-        uint64_t{site.first_slot} != uint64_t{index} * kAddressGroupsPerSite) {
+        uint64_t{site.first_slot} != uint64_t{index} * manifest.address_groups_per_site) {
       return diagnostic.emit() << "invalid site identity, mapping or address group";
     }
     previous_original_end = site.original_offset + site.original_size;
@@ -575,6 +602,7 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
       !wire::decode_entry(decoder, manifest.entry, limits.string_bytes) || !decoder.u32(count)) {
     return diagnostic.emit() << "truncated or oversized static facts";
   }
+  manifest.address_groups_per_site = quota_from_options(manifest.options);
   manifest.scope = static_cast<ScopeKind>(scope);
   if (count > limits.sites) {
     return diagnostic.emit() << "site count exceeds budget";
@@ -678,7 +706,8 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
     return diagnostic.emit() << "multi-workgroup profile requires at most 16 groups and original "
                                 "workgroup-X input";
   }
-  const uint64_t row_stride = report_row_bytes(manifest.sites.size(), !manifest.barriers.empty());
+  const uint64_t row_stride = report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),
+                                               manifest.address_groups_per_site);
   const uint32_t waves_per_group =
       (dimensions.workgroup[0] + manifest.wave_size - 1) / manifest.wave_size;
   if (!manifest.barriers.empty() && waves_per_group < 2) {

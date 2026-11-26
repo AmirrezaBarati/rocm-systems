@@ -195,6 +195,11 @@ def main():
             ['--site-stride=4294967296'],
             ['--site-offset=4294967296'],
             ['--site-stride=2junk'],
+            *[
+                [f'--address-groups-per-site={value}']
+                for value in ('0', '1', '5', '-8', '8x', '', '4294967296')
+            ],
+            ['--address-groups-per-site=4', '--address-groups-per-site=8'],
         )
     ):
         destination = directory / f'invalid-selection-{i}'

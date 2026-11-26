@@ -52,7 +52,8 @@ int run(int argc, char **argv) {
                  "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
                  "[--entry NAME] [OPTIONS]\n"
                  "Options: [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n"
-                 "         [--sampling-preset=low|default|high|higher|max]\n"
+                 "         [--sampling-preset=low|default|high|higher|max] "
+                 "[--address-groups-per-site=4|8]\n"
                  "         [--workgroup-stride=N] [--workgroup-offset=N] "
                  "[--cell-stride=N] [--cell-offset=N]\n"
                  "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n";
@@ -73,16 +74,20 @@ int run(int argc, char **argv) {
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
   const Preset *preset = nullptr;
   std::optional<uint32_t> site_stride, site_offset, workgroup_stride, workgroup_offset, cell_stride,
-      cell_offset, runtime_stride, runtime_offset;
+      cell_offset, runtime_stride, runtime_offset, address_groups_per_site;
   struct NumericOption {
     std::string_view name;
     std::optional<uint32_t> &value;
   };
-  const NumericOption numeric_options[] = {
-      {"--site-stride", site_stride},           {"--site-offset", site_offset},
-      {"--workgroup-stride", workgroup_stride}, {"--workgroup-offset", workgroup_offset},
-      {"--cell-stride", cell_stride},           {"--cell-offset", cell_offset},
-      {"--runtime-stride", runtime_stride},     {"--runtime-offset", runtime_offset}};
+  const NumericOption numeric_options[] = {{"--site-stride", site_stride},
+                                           {"--site-offset", site_offset},
+                                           {"--workgroup-stride", workgroup_stride},
+                                           {"--workgroup-offset", workgroup_offset},
+                                           {"--cell-stride", cell_stride},
+                                           {"--cell-offset", cell_offset},
+                                           {"--runtime-stride", runtime_stride},
+                                           {"--runtime-offset", runtime_offset},
+                                           {"--address-groups-per-site", address_groups_per_site}};
   bool seen_policy = false;
   for (; index < argc; ++index) {
     const std::string_view option(argv[index]);
@@ -116,9 +121,14 @@ int run(int argc, char **argv) {
     const std::from_chars_result parsed =
         std::from_chars(value.data(), end, field->value.emplace());
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
-      std::cerr << "Expected unsigned 32-bit selection value\n";
+      std::cerr << "Expected unsigned 32-bit prepare option value\n";
       return 2;
     }
+  }
+  const uint32_t quota = address_groups_per_site.value_or(rocjitsu::consan::kAddressGroupsPerSite);
+  if (!rocjitsu::consan::supported_address_quota(quota)) {
+    std::cerr << "Address groups per site must be 4 or 8\n";
+    return 2;
   }
   if (runtime_stride || runtime_offset) {
     if (workgroup_stride || workgroup_offset || cell_stride || cell_offset) {
@@ -162,7 +172,7 @@ int run(int argc, char **argv) {
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
       rocjitsu::consan::prepare_image(original, *target, entries, error, policy, selection,
-                                      workgroups, cells);
+                                      workgroups, cells, quota);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;

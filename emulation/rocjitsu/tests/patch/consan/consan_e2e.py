@@ -190,12 +190,19 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        quota = self.args.address_groups_per_site or 4
+        recording_exhaustion = quota == 4 and case in (
+            'recording_fourth_address',
+            'recording_fifth_address',
+            'recording_groups_disjoint',
+        )
         pairs = (
             self.args.workgroups
             if case == 'grouped_race'
             else (
                 1
-                if case
+                if (case == 'recording_fifth_address' and quota == 8)
+                or case
                 in (
                     'race',
                     'high_lane',
@@ -322,6 +329,7 @@ class AnalysisDriver(Driver):
         assert result['coverage_complete'] == (
             (case not in SITE_SELECTION or case == 'site_dense')
             and case not in WORKGROUP_SELECTION
+            and not recording_exhaustion
             and not transpose_loss
             and not rejected
             and case
@@ -332,10 +340,7 @@ class AnalysisDriver(Driver):
                 'flat_load_unknown',
                 'flat_load_unknownstrict',
                 'exhausted',
-                'recording_fourth_address',
                 'recording_repeated_disjoint',
-                'recording_groups_disjoint',
-                'recording_fifth_address',
                 'recording_repeated_same_lane',
                 'loop_access_loss',
                 'loop_sync_loss',
@@ -369,11 +374,11 @@ class AnalysisDriver(Driver):
             assert analyzed['lost_occurrences'] == (
                 {
                     'exhausted': 1,
-                    'recording_fourth_address': 1,
+                    'recording_fourth_address': int(recording_exhaustion),
+                    'recording_fifth_address': int(recording_exhaustion),
                     'recording_repeated_disjoint': 1,
-                    'recording_groups_disjoint': 1,
-                    'recording_fifth_address': 1,
                     'recording_repeated_same_lane': 1,
+                    'recording_groups_disjoint': int(recording_exhaustion),
                     'loop_access_loss': 4,
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
@@ -382,14 +387,12 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or recording_exhaustion
                 or bool(rejected)
                 or case
                 in (
                     'exhausted',
-                    'recording_fourth_address',
                     'recording_repeated_disjoint',
-                    'recording_groups_disjoint',
-                    'recording_fifth_address',
                     'recording_repeated_same_lane',
                     'loop_access_loss',
                     'loop_sync_loss',
@@ -412,10 +415,15 @@ class AnalysisDriver(Driver):
                     'recording_repeated_disjoint',
                     'recording_repeated_same_lane',
                 )
-                complete = case == 'recording_distinct_lanes'
-                expected_records = (3 if complete else 2) if repeated else 5
+                assert result['entries'][0]['address_groups_per_site'] == quota
+                complete = case == 'recording_distinct_lanes' or (
+                    not repeated and not recording_exhaustion
+                )
+                expected_records = (
+                    (3 if complete else 2) if repeated else min(5, quota) + 1
+                )
                 assert analyzed['valid_observations'] == expected_records
-                assert analyzed['address_group_exhaustion'] == int(not repeated)
+                assert analyzed['address_group_exhaustion'] == int(recording_exhaustion)
                 assert analyzed['dropped_representatives'] == int(
                     repeated and not complete
                 )
@@ -435,7 +443,7 @@ class AnalysisDriver(Driver):
                     assert (
                         finding['first']['offset']
                         == finding['second']['offset']
-                        == (16 if repeated else 12)
+                        == (12 if case == 'recording_fourth_address' else 16)
                     )
                     assert (
                         finding['first']['phase']

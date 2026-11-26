@@ -522,7 +522,12 @@ class Driver:
                 'original-baseline',
                 [args.runner, original, entry, launches, mode, '--baseline'],
             )
-        command = [args.prepare, original, args.target, entry, artifact]
+        quota_options = []
+        if args.address_groups_per_site is not None:
+            quota_options.append(
+                f'--address-groups-per-site={args.address_groups_per_site}'
+            )
+        command = [args.prepare, original, args.target, entry, artifact, *quota_options]
         if args.case.startswith('flat_') and args.case.endswith('strict'):
             command.append('--flat-policy=strict')
         if args.case in SITE_SELECTION and args.case != 'site_dense':
@@ -546,6 +551,7 @@ class Driver:
                     explicit,
                     '--entry',
                     entry,
+                    *quota_options,
                     f'--workgroup-stride={1 if positive else 16}',
                     f'--cell-stride={stride}',
                     f'--cell-offset={offset}',
@@ -691,7 +697,12 @@ class Driver:
         assert decoded['execution_conditions'] == 15
         assert len(decoded['executions']) == launches
         if args.case in CELL_CASES:
-            check_cell_records(args.case, decoded['executions'][0], args.wave_size)
+            check_cell_records(
+                args.case,
+                decoded['executions'][0],
+                args.wave_size,
+                args.address_groups_per_site or 4,
+            )
         else:
             self.assert_observations(decoded, fixture_name)
         if launches > 1:
@@ -973,14 +984,26 @@ class Driver:
         if fixture.startswith('recording_'):
             (execution,) = decoded['executions']
             writer, reader = execution['rows']
-            complete = fixture == 'recording_distinct_lanes'
+            quota = self.args.address_groups_per_site or 4
+            repeated = fixture in (
+                'recording_distinct_lanes',
+                'recording_repeated_disjoint',
+                'recording_repeated_same_lane',
+            )
+            complete = fixture == 'recording_distinct_lanes' or (
+                not repeated and quota == 8
+            )
+            assert execution['address_groups_per_site'] == quota
+            assert execution['report_bytes'] == 64 + 2 * (
+                64 + 2 * quota * 64 + 512 * repeated
+            )
             assert [row['wave'] for row in (writer, reader)] == [0, 1]
             assert [row['loss'] for row in (writer, reader)] == [int(not complete), 0]
             if fixture == 'recording_repeated_disjoint':
                 expected = [(0, 0, 1, 0, 1), (1, 32, 1, 1, 1)]
             elif fixture == 'recording_repeated_same_lane':
                 expected = [(0, 0, 1, 0, 1), (1, 16, 1, 1, 1)]
-            elif complete:
+            elif repeated:
                 expected = [(0, 0, 1, 0, 1), (0, 16, 2, 1, 2), (1, 16, 1, 1, 1)]
             else:
                 peer = {
@@ -988,7 +1011,9 @@ class Driver:
                     'recording_fifth_address': 16,
                     'recording_groups_disjoint': 20,
                 }[fixture]
-                expected = [(0, 4 * lane, 1 << lane, 0, 1) for lane in range(4)]
+                expected = [
+                    (0, 4 * lane, 1 << lane, 0, 1) for lane in range(min(5, quota))
+                ]
                 expected.append((1, peer, 1, 0, 1))
             assert len(reader['records']) == 1
             assert all(
@@ -1530,6 +1555,7 @@ class Driver:
 
 
 def parse_target_arguments(parser, argv=None):
+    parser.add_argument('--address-groups-per-site', type=int, choices=(4, 8))
     parser.add_argument('--case', choices=CASES, required=True)
     parser.add_argument('--test-statistics', action='store_true')
     parser.add_argument('--amd-signals', action='store_true')

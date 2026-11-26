@@ -1252,6 +1252,29 @@ TEST_F(ConSanContract, GeometryAndDynamicPrivateRequirementsAreExplicit) {
             "capture requires complete bounded 1D workgroups and no private segment");
 }
 
+TEST_F(ConSanContract, AddressQuotaControlsAdmissionOfWireLayoutAndExactReportBudget) {
+  Manifest manifest = example();
+  manifest.address_groups_per_site = 8;
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.options = mvp_options_digest(FlatPolicy::Likely, 8);
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[1].first_slot = 8;
+  ASSERT_TRUE(validate_manifest(manifest).succeeded());
+  ContractLimits limits;
+  limits.report_bytes = 2240;
+  const FailureOr<LaunchLayout> layout =
+      plan_launch(manifest, kLaunch, 8, 0, error_.emitter(), limits);
+  ASSERT_TRUE(layout.succeeded()) << error_.message();
+  EXPECT_EQ(layout.value().report_bytes, 2240u);
+  --limits.report_bytes;
+  EXPECT_TRUE(plan_launch(manifest, kLaunch, 8, 0, error_.emitter(), limits).failed());
+  // Replace only the options digest inside a valid four-slot manifest and reseal it.
+  std::copy(manifest.options.begin(), manifest.options.end(), bytes_.begin() + kHeader + 80);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid site identity, mapping or address group");
+}
+
 TEST_F(ConSanContract, ReportBudgetAndWrapperOverflowFailBeforeSubmission) {
   ContractLimits limits;
   limits.report_bytes = 1216;
