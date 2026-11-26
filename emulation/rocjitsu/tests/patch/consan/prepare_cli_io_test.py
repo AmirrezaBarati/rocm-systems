@@ -89,6 +89,12 @@ def main():
             assert not destination.exists(), record
     for i, options in enumerate(
         (
+            ['--workgroup-stride=0'],
+            ['--workgroup-stride=3'],
+            ['--workgroup-stride=33554432'],
+            ['--workgroup-offset=1'],
+            ['--workgroup-stride=2', '--workgroup-offset=2'],
+            ['--workgroup-stride=2', '--workgroup-stride=2'],
             ['--site-stride=0'],
             ['--site-stride=2', '--site-offset=2'],
             ['--site-stride=-1'],

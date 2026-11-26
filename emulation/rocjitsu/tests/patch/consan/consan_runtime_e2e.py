@@ -30,7 +30,17 @@ SITE_SELECTION = {
     'site_none': (4, 3),
 }
 
+# The two-group fixture runs twice with serials 1 and 2. For stride two
+# the low hash bit is group X xor serial. At stride four, the product by
+# 0x85ebca6b maps the first dispatch to residues 3 and 0.
+WORKGROUP_SELECTION = {
+    'grouped_sample_even': (2, 0),
+    'grouped_sample_odd': (2, 1),
+    'grouped_sample_empty': (4, 1),
+}
+
 CASES = (
+    *WORKGROUP_SELECTION,
     *SITE_SELECTION,
     'race',
     'disjoint',
@@ -300,6 +310,7 @@ class Driver:
         fixture_name = {
             'repeat': 'disjoint',
             'repeat_race': 'race',
+            **dict.fromkeys(WORKGROUP_SELECTION, 'grouped_barrier'),
             'grouped_repeat': 'grouped_barrier',
             'grouped_oversized': 'grouped_disjoint',
             'grouped_edge': 'grouped_disjoint',
@@ -418,6 +429,7 @@ class Driver:
                 'grouped_repeat',
                 'barrier_multiple',
             )
+            or args.case in WORKGROUP_SELECTION
             or args.case.startswith('loop_')
             else 1
         )
@@ -513,6 +525,11 @@ class Driver:
         if args.case in SITE_SELECTION and args.case != 'site_dense':
             stride, offset = SITE_SELECTION[args.case]
             command.extend([f'--site-stride={stride}', f'--site-offset={offset}'])
+        if args.case in WORKGROUP_SELECTION:
+            stride, offset = WORKGROUP_SELECTION[args.case]
+            command.extend(
+                [f'--workgroup-stride={stride}', f'--workgroup-offset={offset}']
+            )
         preparation = self.run('prepare', command)
         profile = next(
             token.split('=', 1)[1]
@@ -1403,6 +1420,14 @@ class Driver:
             assert execution['grid_x'] == groups * self.args.threads
             assert execution['workgroup_size_x'] == self.args.threads
             assert len(execution['rows']) == groups * waves
+            selected = set(range(groups))
+            if self.args.case in WORKGROUP_SELECTION:
+                # Expected physical X, independently enumerated for both serials.
+                selected = {
+                    'grouped_sample_even': ({1}, {0}),
+                    'grouped_sample_odd': ({0}, {1}),
+                    'grouped_sample_empty': (set(), {1}),
+                }[self.args.case][index]
             total = 0
             for row_index, row in enumerate(execution['rows']):
                 group, wave = divmod(row_index, waves)
@@ -1413,6 +1438,15 @@ class Driver:
                 )
                 assert row['status'] == ROW_ENTERED | ROW_EXITED and row['loss'] == 0
                 records = row['records']
+                if group not in selected:
+                    assert not records and not row['completions']
+                    assert (
+                        row['final_sequence']
+                        == row['final_phase']
+                        == row['sync_loss']
+                        == 0
+                    )
+                    continue
                 if fixture in ('grouped_disjoint', 'grouped_barrier', 'grouped_empty'):
                     assert len(records) == row['final_sequence'] == 2
                     for site, record in enumerate(records):
@@ -1453,7 +1487,7 @@ class Driver:
                     )
                 total += len(records)
             assert total == (
-                2 * groups * waves
+                2 * len(selected) * waves
                 if fixture in ('grouped_disjoint', 'grouped_barrier', 'grouped_empty')
                 else groups if fixture == 'grouped_isolation' else 2 * groups
             )

@@ -298,6 +298,19 @@ continue to record. Offline analysis lists selected and excluded original
 text offsets per entry under `site_selection`. An excluded site leaves
 static coverage incomplete. Loss counts apply only after selection.
 
+Independently, `--workgroup-stride=N` and `--workgroup-offset=R` select
+whole workgroups for access recording and barrier journaling. N is a power
+of two from 1 through 16777216 and R is smaller than N. The default (1, 0)
+records every workgroup. For complete 1-D grids, let H be the XOR of
+workgroup X and both 32-bit halves of the dispatch serial. The selected
+residue is `((H ^ (H >> 16)) * 0x85ebca6b) & (N - 1)`. For example,
+with two groups and (2, 0), serial 1 selects X=1 and serial 2 selects X=0.
+Entry and exit still identify every wave. Only selected workgroups update
+access slots and synchronization journals. Offline replay lists selected X
+coordinates and those with valid access observations for each dispatch,
+including an empty selection. Excluding a
+workgroup leaves coverage incomplete and consumes no loss quota.
+
 Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled
 address groups across both elements. Each group records the pre-instruction
