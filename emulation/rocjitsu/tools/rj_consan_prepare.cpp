@@ -3,6 +3,7 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -25,36 +26,55 @@ int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
   if (argc < 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-                 "[--flat-policy=likely|strict]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-                 "[--entry NAME] [--flat-policy=likely|strict]\n";
+    std::cerr
+        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
+           "[--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n"
+           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
+           "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n";
     return 2;
   }
   int index = 5;
-  if (argc == 5 || std::string_view(argv[4]) != "--entry") {
+  if (std::string_view(argv[4]) != "--entry") {
     entries.push_back(argv[3]);
     destination = argv[4];
   } else {
     destination = argv[3];
-    for (index = 4; index + 1 < argc; index += 2) {
-      if (std::string_view(argv[index]) != "--entry") {
-        std::cerr << "Expected --entry NAME\n";
-        return 2;
-      }
+    index = 4;
+    while (index + 1 < argc && std::string_view(argv[index]) == "--entry") {
       entries.push_back(argv[index + 1]);
+      index += 2;
     }
   }
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
-  if (index < argc) {
-    const std::string_view option(argv[index]);
-    if (index + 1 != argc ||
-        (option != "--flat-policy=likely" && option != "--flat-policy=strict")) {
-      std::cerr << "Expected --flat-policy=likely or --flat-policy=strict\n";
+  rocjitsu::consan::SiteSelection selection;
+  bool seen_policy = false, seen_stride = false, seen_offset = false;
+  for (; index < argc; ++index) {
+    std::string_view option(argv[index]);
+    if (!seen_policy && (option == "--flat-policy=strict" || option == "--flat-policy=likely")) {
+      seen_policy = true;
+      if (option == "--flat-policy=strict")
+        policy = rocjitsu::consan::FlatPolicy::Strict;
+      continue;
+    }
+    uint32_t *value = nullptr;
+    if (!seen_stride && option.starts_with("--site-stride=")) {
+      option.remove_prefix(std::string_view("--site-stride=").size());
+      seen_stride = true;
+      value = &selection.stride;
+    } else if (!seen_offset && option.starts_with("--site-offset=")) {
+      option.remove_prefix(std::string_view("--site-offset=").size());
+      seen_offset = true;
+      value = &selection.offset;
+    }
+    if (!value) {
+      std::cerr << "Unknown or repeated prepare option: " << argv[index] << '\n';
       return 2;
     }
-    if (option == "--flat-policy=strict") {
-      policy = rocjitsu::consan::FlatPolicy::Strict;
+    const char *end = option.data() + option.size();
+    const std::from_chars_result parsed = std::from_chars(option.data(), end, *value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) {
+      std::cerr << "Expected unsigned 32-bit site selection value\n";
+      return 2;
     }
   }
   const rocjitsu::consan::TargetProfile *target = rocjitsu::consan::target_profile(argv[2]);
@@ -80,7 +100,7 @@ int run(int argc, char **argv) {
   }
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
-      rocjitsu::consan::prepare_image(original, *target, entries, error, policy);
+      rocjitsu::consan::prepare_image(original, *target, entries, error, policy, selection);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;

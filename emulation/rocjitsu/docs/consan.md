@@ -281,7 +281,22 @@ only. Known global/private accesses and unresolved pointers are excluded under
 both policies. Saved analysis reports the policy, original site offsets,
 conditional premises and exclusion reasons. An unresolved or policy-excluded
 site leaves coverage incomplete. Preparing an entry requires at least one
-observed site. Barrier ordering still requires independent completion evidence.
+eligible access before static sampling. Barrier ordering still requires
+independent completion evidence.
+
+At prepare time, `--site-stride=N` and `--site-offset=R` select eligible
+accesses whose zero-based ordinal modulo N equals R. Numbering starts at
+the lowest original text offset in each selected entry, after FLAT policy
+qualification. Both values are unsigned 32-bit integers, N is positive, and
+R is less than N. The defaults (1, 0) observe every eligible access and use
+the existing dense artifact format.
+
+For example, with three eligible instructions, (2, 1) instruments only the
+second access. All three guest instructions still execute normally. A valid
+residue may select zero sites. Entry, exit and qualified barrier probes
+continue to record. Offline analysis lists selected and excluded original
+text offsets per entry under `site_selection`. An excluded site leaves
+static coverage incomplete. Loss counts apply only after selection.
 
 Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled

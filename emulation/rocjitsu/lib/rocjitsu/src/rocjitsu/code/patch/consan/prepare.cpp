@@ -51,6 +51,26 @@ Result reject(InputError &error, std::string message) {
   return Result::failure();
 }
 
+Result select_sites(InputProgram &program, SiteSelection selection, InputError &error) {
+  if (selection.stride == 0 || selection.offset >= selection.stride)
+    return reject(error, "site selection requires positive stride and offset below stride");
+  program.site_selection = selection;
+  if (selection == SiteSelection{})
+    return Result::success();
+  std::vector<NativeLdsAccess> selected;
+  for (NativeLdsAccess &access : program.accesses) {
+    if (access.site % selection.stride == selection.offset) {
+      access.site = static_cast<uint32_t>(selected.size());
+      selected.push_back(std::move(access));
+    } else {
+      program.excluded_sites.push_back(
+          {.original_offset = access.original_offset, .original_size = access.guest_size});
+    }
+  }
+  program.accesses = std::move(selected);
+  return Result::success();
+}
+
 Result finish_manifest(const InputProgram &program, std::span<const uint8_t> image,
                        Manifest &manifest, uint32_t sgprs, uint32_t vgprs, InputError &error) {
   AmdGpuCodeObject object(image.data(), image.size());
@@ -69,6 +89,8 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.original = program.identity;
   manifest.prepared = {digest(image), image.size()};
   manifest.options = mvp_options_digest(program.flat_policy);
+  manifest.site_selection = program.site_selection;
+  manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
@@ -316,7 +338,8 @@ FailureOr<PreparedImageArtifact> finalize_image(PreparedImageArtifact artifact,
 FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
                                              const TargetProfile &target,
                                              std::span<const std::string_view> entries,
-                                             InputError &error, FlatPolicy flat_policy) {
+                                             InputError &error, FlatPolicy flat_policy,
+                                             SiteSelection site_selection) {
   const InputLimits limits;
   // Each selected program owns a copy of the image. Divide to bound their total
   // bytes without overflowing a size * count product; the empty check must stay
@@ -342,7 +365,7 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
     }
     FailureOr<InputProgram> program =
         build_image_entry_program(original, target, name, error, limits, flat_policy);
-    if (program.failed()) {
+    if (program.failed() || select_sites(program.value(), site_selection, error).failed()) {
       return Result::failure();
     }
     programs.push_back(std::move(program.value()));
@@ -537,8 +560,8 @@ FailureOr<PreparedImageArtifact> lower_image(std::span<const uint8_t> original,
   }
   std::ranges::sort(facts.entries, {}, &ImageEntryFacts::key);
   std::ranges::sort(selected_keys);
-  facts.selection_profile =
-      selection_profile_digest(selected_keys, scope, mvp_options_digest(flat_policy));
+  facts.selection_profile = selection_profile_digest(
+      selected_keys, scope, mvp_options_digest(flat_policy), site_selection);
   return finalize_image(std::move(artifact), original, programs, error);
 }
 
@@ -554,10 +577,11 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
   }
   const TargetProfile *target = target_profile(artifact.manifest.target);
   const rocjitsu::IsaFamily arch = target->arch;
-  const FailureOr<InputProgram> program = build_input_program(
+  FailureOr<InputProgram> program = build_input_program(
       original, *target, artifact.manifest.entry.name, error, {},
       saved_flat_policy(artifact.manifest.options).value_or(FlatPolicy::Strict));
-  if (program.failed()) {
+  if (program.failed() ||
+      select_sites(program.value(), artifact.manifest.site_selection, error).failed()) {
     return Result::failure();
   }
   // Re-lowering detects inconsistencies/tampering; it cannot establish that
@@ -629,10 +653,10 @@ Result validate_prepared(std::span<const uint8_t> original, const PreparedArtifa
 
 FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const TargetProfile &target,
                                     std::string_view entry, InputError &error,
-                                    FlatPolicy flat_policy) {
-  const FailureOr<InputProgram> program =
+                                    FlatPolicy flat_policy, SiteSelection site_selection) {
+  FailureOr<InputProgram> program =
       build_input_program(original, target, entry, error, {}, flat_policy);
-  if (program.failed()) {
+  if (program.failed() || select_sites(program.value(), site_selection, error).failed()) {
     return Result::failure();
   }
   if (!util::is_valid_utf8(program.value().kernel.kernel_name)) {
@@ -651,14 +675,15 @@ FailureOr<PreparedArtifact> prepare(std::span<const uint8_t> original, const Tar
 FailureOr<PreparedImageArtifact> prepare_image(std::span<const uint8_t> original,
                                                const TargetProfile &target,
                                                std::span<const std::string_view> entries,
-                                               InputError &error, FlatPolicy flat_policy) {
+                                               InputError &error, FlatPolicy flat_policy,
+                                               SiteSelection site_selection) {
   FailureOr<PreparedImageArtifact> artifact =
-      lower_image(original, target, entries, error, flat_policy);
+      lower_image(original, target, entries, error, flat_policy, site_selection);
   if (artifact.failed()) {
     return Result::failure();
   }
   const FailureOr<PreparedImageArtifact> canonical =
-      lower_image(original, target, entries, error, flat_policy);
+      lower_image(original, target, entries, error, flat_policy, site_selection);
   if (canonical.failed()) {
     return Result::failure();
   }
