@@ -89,6 +89,13 @@ def main():
             assert not destination.exists(), record
     for i, options in enumerate(
         (
+            ['--cell-stride=0'],
+            ['--cell-stride=3'],
+            ['--cell-stride=33554432'],
+            ['--cell-stride=2', '--cell-offset=2'],
+            ['--cell-offset=-1'],
+            ['--cell-stride=4294967296'],
+            ['--cell-offset=1', '--cell-offset=1'],
             ['--workgroup-stride=0'],
             ['--workgroup-stride=3'],
             ['--workgroup-stride=33554432'],

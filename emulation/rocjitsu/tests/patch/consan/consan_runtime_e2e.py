@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+from cell_selection_oracle import CELL_CASES, check_cell_records
 from group_flat_width_oracle import FLAT_WIDTH_CASES, assert_flat_width_observations
 
 # Row publication flags from the shared ConSan wire contract.
@@ -40,6 +41,7 @@ WORKGROUP_SELECTION = {
 }
 
 CASES = (
+    *CELL_CASES,
     *WORKGROUP_SELECTION,
     *SITE_SELECTION,
     'race',
@@ -308,6 +310,7 @@ class Driver:
         args = self.args
         binaries = [args.prepare, args.runner, args.inspect, args.plugin]
         fixture_name = {
+            **{case: config[0] for case, config in CELL_CASES.items()},
             'repeat': 'disjoint',
             'repeat_race': 'race',
             **dict.fromkeys(WORKGROUP_SELECTION, 'grouped_barrier'),
@@ -530,6 +533,11 @@ class Driver:
             command.extend(
                 [f'--workgroup-stride={stride}', f'--workgroup-offset={offset}']
             )
+        if args.case in CELL_CASES:
+            _, stride, offset = CELL_CASES[args.case]
+            command.extend([f'--cell-stride={stride}', f'--cell-offset={offset}'])
+            if args.case == 'cell_ordered':
+                command.extend(['--workgroup-stride=2', '--workgroup-offset=0'])
         preparation = self.run('prepare', command)
         profile = next(
             token.split('=', 1)[1]
@@ -657,7 +665,10 @@ class Driver:
         decoded = json.loads(result)
         assert decoded['execution_conditions'] == 15
         assert len(decoded['executions']) == launches
-        self.assert_observations(decoded, fixture_name)
+        if args.case in CELL_CASES:
+            check_cell_records(args.case, decoded['executions'][0], args.wave_size)
+        else:
+            self.assert_observations(decoded, fixture_name)
         if launches > 1:
             first, second = decoded['executions']
             assert first['slot'] == second['slot']

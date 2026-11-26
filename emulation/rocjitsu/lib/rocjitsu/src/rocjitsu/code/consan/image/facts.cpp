@@ -34,7 +34,7 @@ bool add_extent(uint64_t &total, uint64_t amount, uint64_t limit) {
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
                                 const Digest &options, SiteSelection sites,
-                                WorkgroupSelection workgroups) {
+                                WorkgroupSelection workgroups, CellSelection cells) {
   util::Sha256 hash;
   hash.update("consan-image-selection-v2");
   std::array<uint8_t, 4> scope_bytes{};
@@ -61,6 +61,13 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
     std::array<uint8_t, 8> policy{};
     wire::write_u32(policy, 0, workgroups.stride);
     wire::write_u32(policy, 4, workgroups.offset);
+    hash.update(policy.data(), policy.size());
+  }
+  if (cells != CellSelection{}) {
+    hash.update("cell-selection");
+    std::array<uint8_t, 8> policy{};
+    wire::write_u32(policy, 0, cells.stride);
+    wire::write_u32(policy, 4, cells.offset);
     hash.update(policy.data(), policy.size());
   }
   return hash.finish();
@@ -100,7 +107,7 @@ ImageFacts single_entry_image_facts(const Manifest &manifest, uint32_t original_
                     .prepared = manifest.prepared,
                     .selection_profile = selection_profile_digest(
                         keys, manifest.scope, manifest.options, manifest.site_selection,
-                        manifest.workgroup_selection),
+                        manifest.workgroup_selection, manifest.cell_selection),
                     .target = manifest.target,
                     .wave_size = manifest.wave_size,
                     .code_object_abi = manifest.code_object_abi,
@@ -133,6 +140,7 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   std::vector<EntryKey> selected_keys;
   SiteSelection site_selection;
   WorkgroupSelection workgroup_selection;
+  CellSelection cell_selection;
   const Digest *selected_options = nullptr;
   std::set<std::string> names;
   std::set<uint64_t> original_entries;
@@ -266,9 +274,11 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
       }
       if (selected_options &&
           (*selected_options != manifest.options || site_selection != manifest.site_selection ||
-           workgroup_selection != manifest.workgroup_selection)) {
+           workgroup_selection != manifest.workgroup_selection ||
+           cell_selection != manifest.cell_selection)) {
         return diagnostic.emit() << "selected entries must share one options profile";
       }
+      cell_selection = manifest.cell_selection;
       workgroup_selection = manifest.workgroup_selection;
       site_selection = manifest.site_selection;
       selected_options = &manifest.options;
@@ -292,7 +302,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
   }
   if (!selected_options ||
       image.selection_profile != selection_profile_digest(selected_keys, *scope, *selected_options,
-                                                          site_selection, workgroup_selection)) {
+                                                          site_selection, workgroup_selection,
+                                                          cell_selection)) {
     return diagnostic.emit() << "image selection profile differs from entries";
   }
   return Result::success();

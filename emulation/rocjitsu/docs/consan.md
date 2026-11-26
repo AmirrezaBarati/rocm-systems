@@ -311,6 +311,27 @@ coordinates and those with valid access observations for each dispatch,
 including an empty selection. Excluding a
 workgroup leaves coverage incomplete and consumes no loss quota.
 
+Use `--cell-stride=N` and `--cell-offset=R` to sample LDS addresses
+independently of the site and workgroup selectors. The same bounds and
+dense default (1, 0) apply. All waves select effective starting byte
+addresses for which `((address >> 2) & (N - 1)) == R`. The recorder filters
+lanes before grouping their addresses. For example, among starts 0, 4, 8,
+12 and 16, (8, 4) retains byte 16 in the first slot. A fully excluded access
+consumes neither a sequence number nor a group reservation. A dual instruction
+uses one base reservation if either element qualifies, and replay expands
+only the selected elements. A sampled transpose also saves the selected
+physical request mask, independently of guest EXEC.
+
+Replay reports the resolved cell selector per selected entry and the LDS
+extent, addressable starting cells, and selected starting cells per
+workgroup for each execution. These counts describe the address space. A sparse
+selector limits coverage even in a run with zero recorder loss. The
+capture does not count all executed accesses to excluded cells. Detection
+compares the original byte widths of retained accesses. For example,
+a 12-byte write at byte 16 overlaps a 4-byte write at byte 24, and (2, 0)
+selects both starting cells. Barrier journaling follows workgroup selection
+for every wave, including those with no selected access.
+
 Two-address native LDS loads and stores support 32- and 64-bit elements.
 One guest instruction produces one occurrence and shares the four sampled
 address groups across both elements. Each group records the pre-instruction

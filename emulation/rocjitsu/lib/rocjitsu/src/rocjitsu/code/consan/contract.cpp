@@ -396,6 +396,9 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       if (pc < barrier.original_wait + 4 && previous_excluded_end > barrier.original_drain)
         return diagnostic.emit() << "FLAT exclusion overlaps a barrier";
   }
+  if (!manifest.cell_selection.valid() ||
+      (manifest.cell_selection != CellSelection{} && !uniform_store_profile(manifest.options)))
+    return diagnostic.emit() << "invalid LDS cell selection";
   if (!manifest.workgroup_selection.valid() ||
       (manifest.workgroup_selection != WorkgroupSelection{} &&
        !uniform_store_profile(manifest.options)))
@@ -496,6 +499,11 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
     payload.u64(barrier.completion_probe);
     payload.u32(barrier.probe_size);
     payload.u32(barrier.identity);
+  }
+  if (manifest.cell_selection != CellSelection{}) {
+    payload.u32(UINT32_MAX - 2);
+    payload.u32(manifest.cell_selection.stride);
+    payload.u32(manifest.cell_selection.offset);
   }
   if (manifest.workgroup_selection != WorkgroupSelection{}) {
     payload.u32(UINT32_MAX - 1);
@@ -601,15 +609,18 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
       return diagnostic.emit() << "truncated exclusion table";
     if (!excluded)
       return diagnostic.emit() << "unexpected empty exclusion table";
-    if (excluded == UINT32_MAX - 1) {
-      if (!decoder.u32(manifest.workgroup_selection.stride) ||
-          !decoder.u32(manifest.workgroup_selection.offset) ||
-          manifest.workgroup_selection == WorkgroupSelection{})
-        return diagnostic.emit() << "invalid workgroup selection extension";
+    const auto read_selector = [&](uint32_t tag, auto &selection) {
+      if (excluded != tag)
+        return true;
+      if (!decoder.u32(selection.stride) || !decoder.u32(selection.offset) ||
+          selection.stride <= 1 || !selection.valid())
+        return false;
       excluded = 0;
-      if (decoder.remaining() && (!decoder.u32(excluded) || !excluded))
-        return diagnostic.emit() << "invalid exclusion count";
-    }
+      return !decoder.remaining() || (decoder.u32(excluded) && excluded);
+    };
+    if (!read_selector(UINT32_MAX - 2, manifest.cell_selection) ||
+        !read_selector(UINT32_MAX - 1, manifest.workgroup_selection))
+      return diagnostic.emit() << "invalid runtime selection extension";
     if (excluded == UINT32_MAX) {
       uint32_t sampled = 0;
       if (!decoder.u32(manifest.site_selection.stride) ||

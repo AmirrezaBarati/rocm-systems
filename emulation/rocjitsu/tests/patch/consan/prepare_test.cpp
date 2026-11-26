@@ -178,6 +178,27 @@ TEST_F(ConSanPrepareImage, WorkgroupSelectionSharesOneProfileAcrossSelectedEntri
   EXPECT_TRUE(validate_image_facts(decoded.value()).failed());
 }
 
+TEST_F(ConSanPrepareImage, CellAndWorkgroupSelectionComposeAcrossSelectedEntries) {
+  const std::array<std::string_view, 2> entries = {"mk_a", "mk_b"};
+  const CellSelection cells = {.stride = 1u << 24, .offset = 3};
+  const FailureOr<PreparedImageArtifact> sampled =
+      prepare_image(original_, *target_profile("gfx1250"), entries, error_, FlatPolicy::Likely,
+                    {.stride = 2, .offset = 1}, {.stride = 4, .offset = 2}, cells);
+  ASSERT_TRUE(sampled.succeeded()) << error_.message;
+  const FailureOr<std::vector<uint8_t>> bytes = encode_image_facts(sampled.value().facts);
+  ASSERT_TRUE(bytes.succeeded());
+  FailureOr<ImageFacts> decoded = decode_image_facts(bytes.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), sampled.value().facts);
+  for (const ImageEntryFacts &entry : decoded.value().entries) {
+    if (entry.selected) {
+      EXPECT_EQ(entry.selected->cell_selection, cells);
+    }
+  }
+  decoded.value().entries.front().selected->cell_selection = {};
+  EXPECT_TRUE(validate_image_facts(decoded.value()).failed());
+}
+
 TEST_F(ConSanPrepareImage, SelectedCodeCanBranchPastNativeEntries) {
   const std::vector<uint8_t> baseline = original_;
   for (const size_t relocated : {0u, 1u}) {

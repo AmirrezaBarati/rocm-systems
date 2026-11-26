@@ -26,12 +26,13 @@ int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
   if (argc < 5) {
-    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-                 "[--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
-                 "[--workgroup-stride=N] [--workgroup-offset=N]\n"
-                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-                 "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
-                 "[--workgroup-stride=N] [--workgroup-offset=N]\n";
+    std::cerr
+        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
+           "[--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
+           "[--workgroup-stride=N] [--workgroup-offset=N] [--cell-stride=N] [--cell-offset=N]\n"
+           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
+           "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
+           "[--workgroup-stride=N] [--workgroup-offset=N] [--cell-stride=N] [--cell-offset=N]\n";
     return 2;
   }
   int index = 5;
@@ -49,6 +50,8 @@ int run(int argc, char **argv) {
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
   rocjitsu::consan::SiteSelection selection;
   rocjitsu::consan::WorkgroupSelection workgroups;
+  rocjitsu::consan::CellSelection cells;
+  bool seen_cell_stride = false, seen_cell_offset = false;
   bool seen_workgroup_stride = false, seen_workgroup_offset = false;
   bool seen_policy = false, seen_stride = false, seen_offset = false;
   for (; index < argc; ++index) {
@@ -76,6 +79,14 @@ int run(int argc, char **argv) {
       option.remove_prefix(std::string_view("--workgroup-offset=").size());
       seen_workgroup_offset = true;
       value = &workgroups.offset;
+    } else if (!seen_cell_stride && option.starts_with("--cell-stride=")) {
+      option.remove_prefix(std::string_view("--cell-stride=").size());
+      seen_cell_stride = true;
+      value = &cells.stride;
+    } else if (!seen_cell_offset && option.starts_with("--cell-offset=")) {
+      option.remove_prefix(std::string_view("--cell-offset=").size());
+      seen_cell_offset = true;
+      value = &cells.offset;
     }
     if (!value) {
       std::cerr << "Unknown or repeated prepare option: " << argv[index] << '\n';
@@ -112,7 +123,7 @@ int run(int argc, char **argv) {
   rocjitsu::consan::InputError error;
   const rocjitsu::FailureOr<rocjitsu::consan::PreparedImageArtifact> artifact =
       rocjitsu::consan::prepare_image(original, *target, entries, error, policy, selection,
-                                      workgroups);
+                                      workgroups, cells);
   if (artifact.failed()) {
     std::cerr << "Preparation rejected input: " << error.message << '\n';
     return 2;
