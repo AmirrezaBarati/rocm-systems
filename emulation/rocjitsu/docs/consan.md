@@ -322,6 +322,32 @@ uses one base reservation if either element qualifies, and replay expands
 only the selected elements. A sampled transpose also saves the selected
 physical request mask, independently of guest EXEC.
 
+Both prepare command forms accept `--sampling-preset=NAME` to set the
+workgroup and cell strides together. Names are case-insensitive. All
+preset offsets are zero. Omitting sampling options keeps dense selection.
+
+| Preset | Workgroup stride | Cell stride |
+| --- | ---: | ---: |
+| `low` | 1024 | 1024 |
+| `default` | 256 | 256 |
+| `high` | 16 | 16 |
+| `higher` | 1 | 4 |
+| `max` | 1 | 1 |
+
+Individual workgroup and cell flags override only the specified fields,
+in any order. For example, `--cell-offset=3 --sampling-preset=higher`
+selects every workgroup and starting cells 3, 7, 11, and so on. For the
+prototype's coupled runtime override, use `--runtime-stride=N` or
+`--runtime-offset=R`. Either option applies one stride and offset to
+both selectors. An omitted coupled stride inherits the preset's workgroup
+stride (1 without a preset), and an omitted offset is zero. Prepare
+rejects mixing any coupled and individual runtime flags, even when their
+values agree. Static site selection is independent of both forms.
+Preset and override flags replace the prototype's environment settings
+at prepare time. Artifacts identify the effective policy, so equivalent
+settings produce the same probes and facts. Recorder quotas still apply
+at every density.
+
 Replay reports the resolved cell selector per selected entry and the LDS
 extent, addressable starting cells, and selected starting cells per
 workgroup for each execution. These counts describe the address space. A sparse

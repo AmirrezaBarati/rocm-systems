@@ -533,7 +533,30 @@ class Driver:
             command.extend(
                 [f'--workgroup-stride={stride}', f'--workgroup-offset={offset}']
             )
-        if args.case in CELL_CASES:
+        if args.case in ('preset_higher', 'preset_high_empty'):
+            positive = args.case == 'preset_higher'
+            _, stride, offset = CELL_CASES[args.case]
+            explicit = self.directory / 'explicit-artifact'
+            self.run(
+                'prepare-explicit',
+                [
+                    args.prepare,
+                    original,
+                    args.target,
+                    explicit,
+                    '--entry',
+                    entry,
+                    f'--workgroup-stride={1 if positive else 16}',
+                    f'--cell-stride={stride}',
+                    f'--cell-offset={offset}',
+                ],
+            )
+            command.extend(
+                ['--cell-offset=3', '--sampling-preset=higher']
+                if positive
+                else ['--sampling-preset=high']
+            )
+        elif args.case in CELL_CASES:
             _, stride, offset = CELL_CASES[args.case]
             command.extend([f'--cell-stride={stride}', f'--cell-offset={offset}'])
             if args.case == 'cell_ordered':
@@ -549,6 +572,8 @@ class Driver:
         )
         for name in ('prepared.hsaco', 'facts.bin', 'ready'):
             self.inputs[name] = identity(artifact / name)
+            if args.case in ('preset_higher', 'preset_high_empty'):
+                assert (artifact / name).read_bytes() == (explicit / name).read_bytes()
         capture = self.directory / 'capture.bin'
         environment = self.environment | {
             'HSA_TOOLS_LIB': str(args.plugin),

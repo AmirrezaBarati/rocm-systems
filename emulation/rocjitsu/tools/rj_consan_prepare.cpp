@@ -3,10 +3,13 @@
 
 #include "rocjitsu/code/patch/consan/prepare.h"
 
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -22,17 +25,37 @@ bool write(const std::filesystem::path &path, std::span<const uint8_t> bytes) {
   return !file.fail();
 }
 
+struct Preset {
+  std::string_view name;
+  uint32_t workgroup_stride;
+  uint32_t cell_stride;
+};
+
+const Preset *find_preset(std::string_view value) {
+  static constexpr Preset presets[] = {{"low", 1024, 1024},
+                                       {"default", 256, 256},
+                                       {"high", 16, 16},
+                                       {"higher", 1, 4},
+                                       {"max", 1, 1}};
+  std::string lower(value);
+  for (char &ch : lower)
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  const Preset *found = std::ranges::find(presets, lower, &Preset::name);
+  return found == std::end(presets) ? nullptr : found;
+}
+
 int run(int argc, char **argv) {
   std::vector<std::string_view> entries;
   std::filesystem::path destination;
   if (argc < 5) {
-    std::cerr
-        << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY "
-           "[--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
-           "[--workgroup-stride=N] [--workgroup-offset=N] [--cell-stride=N] [--cell-offset=N]\n"
-           "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
-           "[--entry NAME] [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N] "
-           "[--workgroup-stride=N] [--workgroup-offset=N] [--cell-stride=N] [--cell-offset=N]\n";
+    std::cerr << "Usage: rj_consan_prepare ORIGINAL TARGET ENTRY NEW-DIRECTORY [OPTIONS]\n"
+                 "   or: rj_consan_prepare ORIGINAL TARGET NEW-DIRECTORY --entry NAME "
+                 "[--entry NAME] [OPTIONS]\n"
+                 "Options: [--flat-policy=likely|strict] [--site-stride=N] [--site-offset=N]\n"
+                 "         [--sampling-preset=low|default|high|higher|max]\n"
+                 "         [--workgroup-stride=N] [--workgroup-offset=N] "
+                 "[--cell-stride=N] [--cell-offset=N]\n"
+                 "     or: [--runtime-stride=N] [--runtime-offset=N] for both selectors\n";
     return 2;
   }
   int index = 5;
@@ -48,57 +71,73 @@ int run(int argc, char **argv) {
     }
   }
   rocjitsu::consan::FlatPolicy policy = rocjitsu::consan::FlatPolicy::Likely;
-  rocjitsu::consan::SiteSelection selection;
-  rocjitsu::consan::WorkgroupSelection workgroups;
-  rocjitsu::consan::CellSelection cells;
-  bool seen_cell_stride = false, seen_cell_offset = false;
-  bool seen_workgroup_stride = false, seen_workgroup_offset = false;
-  bool seen_policy = false, seen_stride = false, seen_offset = false;
+  const Preset *preset = nullptr;
+  std::optional<uint32_t> site_stride, site_offset, workgroup_stride, workgroup_offset, cell_stride,
+      cell_offset, runtime_stride, runtime_offset;
+  struct NumericOption {
+    std::string_view name;
+    std::optional<uint32_t> &value;
+  };
+  const NumericOption numeric_options[] = {
+      {"--site-stride", site_stride},           {"--site-offset", site_offset},
+      {"--workgroup-stride", workgroup_stride}, {"--workgroup-offset", workgroup_offset},
+      {"--cell-stride", cell_stride},           {"--cell-offset", cell_offset},
+      {"--runtime-stride", runtime_stride},     {"--runtime-offset", runtime_offset}};
+  bool seen_policy = false;
   for (; index < argc; ++index) {
-    std::string_view option(argv[index]);
-    if (!seen_policy && (option == "--flat-policy=strict" || option == "--flat-policy=likely")) {
+    const std::string_view option(argv[index]);
+    const size_t equals = option.find('=');
+    if (equals == std::string_view::npos || equals + 1 == option.size()) {
+      std::cerr << "Expected prepare option with a value: " << option << '\n';
+      return 2;
+    }
+    const std::string_view name = option.substr(0, equals);
+    const std::string_view value = option.substr(equals + 1);
+    if (!seen_policy && name == "--flat-policy" && (value == "strict" || value == "likely")) {
       seen_policy = true;
-      if (option == "--flat-policy=strict")
+      if (value == "strict")
         policy = rocjitsu::consan::FlatPolicy::Strict;
       continue;
     }
-    uint32_t *value = nullptr;
-    if (!seen_stride && option.starts_with("--site-stride=")) {
-      option.remove_prefix(std::string_view("--site-stride=").size());
-      seen_stride = true;
-      value = &selection.stride;
-    } else if (!seen_offset && option.starts_with("--site-offset=")) {
-      option.remove_prefix(std::string_view("--site-offset=").size());
-      seen_offset = true;
-      value = &selection.offset;
-    } else if (!seen_workgroup_stride && option.starts_with("--workgroup-stride=")) {
-      option.remove_prefix(std::string_view("--workgroup-stride=").size());
-      seen_workgroup_stride = true;
-      value = &workgroups.stride;
-    } else if (!seen_workgroup_offset && option.starts_with("--workgroup-offset=")) {
-      option.remove_prefix(std::string_view("--workgroup-offset=").size());
-      seen_workgroup_offset = true;
-      value = &workgroups.offset;
-    } else if (!seen_cell_stride && option.starts_with("--cell-stride=")) {
-      option.remove_prefix(std::string_view("--cell-stride=").size());
-      seen_cell_stride = true;
-      value = &cells.stride;
-    } else if (!seen_cell_offset && option.starts_with("--cell-offset=")) {
-      option.remove_prefix(std::string_view("--cell-offset=").size());
-      seen_cell_offset = true;
-      value = &cells.offset;
+    if (!preset && name == "--sampling-preset") {
+      preset = find_preset(value);
+      if (!preset) {
+        std::cerr << "Unknown sampling preset: " << value << '\n';
+        return 2;
+      }
+      continue;
     }
-    if (!value) {
-      std::cerr << "Unknown or repeated prepare option: " << argv[index] << '\n';
+    const NumericOption *field = std::ranges::find(numeric_options, name, &NumericOption::name);
+    if (field == std::end(numeric_options) || field->value) {
+      std::cerr << "Unknown or repeated prepare option: " << option << '\n';
       return 2;
     }
-    const char *end = option.data() + option.size();
-    const std::from_chars_result parsed = std::from_chars(option.data(), end, *value);
+    const char *end = value.data() + value.size();
+    const std::from_chars_result parsed =
+        std::from_chars(value.data(), end, field->value.emplace());
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
       std::cerr << "Expected unsigned 32-bit selection value\n";
       return 2;
     }
   }
+  if (runtime_stride || runtime_offset) {
+    if (workgroup_stride || workgroup_offset || cell_stride || cell_offset) {
+      std::cerr << "Coupled runtime and individual workgroup/cell selectors cannot be combined\n";
+      return 2;
+    }
+    workgroup_stride = runtime_stride.value_or(preset ? preset->workgroup_stride : 1);
+    cell_stride = workgroup_stride;
+    workgroup_offset = runtime_offset;
+    cell_offset = runtime_offset;
+  }
+  const rocjitsu::consan::SiteSelection selection = {.stride = site_stride.value_or(1),
+                                                     .offset = site_offset.value_or(0)};
+  const rocjitsu::consan::WorkgroupSelection workgroups = {
+      .stride = workgroup_stride.value_or(preset ? preset->workgroup_stride : 1),
+      .offset = workgroup_offset.value_or(0)};
+  const rocjitsu::consan::CellSelection cells = {
+      .stride = cell_stride.value_or(preset ? preset->cell_stride : 1),
+      .offset = cell_offset.value_or(0)};
   const rocjitsu::consan::TargetProfile *target = rocjitsu::consan::target_profile(argv[2]);
   if (target == nullptr) {
     std::cerr << "Preparation rejected input: unsupported concrete native LDS target\n";

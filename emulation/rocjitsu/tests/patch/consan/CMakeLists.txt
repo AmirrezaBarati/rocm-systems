@@ -482,7 +482,16 @@ if(TARGET consan_hsa_runner)
                 )
             endforeach()
             if(RJ_BUILD_CONSAN_ANALYZER)
-                foreach(_case IN ITEMS cell_fifth cell_even cell_odd)
+                foreach(
+                    _case
+                    IN
+                    ITEMS
+                        cell_fifth
+                        cell_even
+                        cell_odd
+                        preset_higher
+                        preset_high_empty
+                )
                     consan_add_target_e2e(${_environment} ${_gpu} ${_wave_size} named-assembly
                         ${_case} ${_threads} production analysis
                     )

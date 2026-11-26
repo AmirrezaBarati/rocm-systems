@@ -19,11 +19,74 @@ def limit_child_output():
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024, hard_limit))
 
 
+def check_sampling_presets(prepare, fixture, directory):
+    entry = 'lds_producer_consumer'
+    cases = [
+        ([f'--sampling-preset={name}'], wg, 0, cell, 0)
+        for name, wg, cell in (
+            ('low', 1024, 1024),
+            ('default', 256, 256),
+            ('high', 16, 16),
+            ('HiGhEr', 1, 4),
+            ('max', 1, 1),
+        )
+    ] + [
+        ([], 1, 0, 1, 0),
+        (
+            ['--workgroup-stride=8', '--cell-offset=3', '--sampling-preset=higher'],
+            8,
+            0,
+            4,
+            3,
+        ),
+        (
+            ['--sampling-preset=high', '--workgroup-offset=9', '--cell-stride=2'],
+            16,
+            9,
+            2,
+            0,
+        ),
+        (['--runtime-offset=0', '--sampling-preset=higher'], 1, 0, 1, 0),
+        (['--sampling-preset=high', '--runtime-offset=7'], 16, 7, 16, 7),
+        (['--runtime-stride=8', '--sampling-preset=high'], 8, 0, 8, 0),
+        (['--runtime-offset=2', '--runtime-stride=4', '--site-stride=2'], 4, 2, 4, 2),
+    ]
+    for i, (options, wg, wg_offset, cell, cell_offset) in enumerate(cases):
+        named = directory / f'named-{i}'
+        explicit = directory / f'explicit-{i}'
+        base = [prepare, fixture, 'gfx1100']
+        named_result = subprocess.run(
+            [*base, named, '--entry', entry, *options],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        selectors = [
+            f'--workgroup-stride={wg}',
+            f'--workgroup-offset={wg_offset}',
+            f'--cell-stride={cell}',
+            f'--cell-offset={cell_offset}',
+            *(flag for flag in options if flag.startswith('--site-')),
+        ]
+        explicit_result = subprocess.run(
+            [*base, entry, explicit, *selectors],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        assert named_result.stdout == explicit_result.stdout, options
+        for filename in ('prepared.hsaco', 'facts.bin', 'ready'):
+            assert (named / filename).read_bytes() == (
+                explicit / filename
+            ).read_bytes(), options
+
+
 def main():
     prepare, fixture, root = (Path(value).resolve() for value in sys.argv[1:])
     root.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='prepare-io-', dir=root))
     print(f'evidence: {directory}', flush=True)
+    check_sampling_presets(prepare, fixture, directory)
     for name in ('distant-entry', 'dense-sites'):
         original = fixture.parent / 'targets/gfx1100/wave32' / f'native-{name}.hsaco'
         destination = directory / name
@@ -89,6 +152,29 @@ def main():
             assert not destination.exists(), record
     for i, options in enumerate(
         (
+            ['--sampling-preset='],
+            ['--sampling-preset'],
+            ['--sampling-preset=medium'],
+            ['--sampling-preset=max', '--sampling-preset=max'],
+            ['--runtime-offset'],
+            ['--runtime-stride='],
+            ['--runtime-stride=-1'],
+            ['--runtime-stride=4294967296'],
+            ['--runtime-stride=3'],
+            ['--runtime-stride=2', '--runtime-offset=2'],
+            ['--runtime-offset=1', '--sampling-preset=higher'],
+            ['--sampling-preset=higher', '--cell-offset=4'],
+            ['--runtime-offset=0', '--runtime-offset=0'],
+            *(
+                [coupled, independent]
+                for coupled in ('--runtime-stride=1', '--runtime-offset=0')
+                for independent in (
+                    '--cell-stride=1',
+                    '--cell-offset=0',
+                    '--workgroup-stride=1',
+                    '--workgroup-offset=0',
+                )
+            ),
             ['--cell-stride=0'],
             ['--cell-stride=3'],
             ['--cell-stride=33554432'],
