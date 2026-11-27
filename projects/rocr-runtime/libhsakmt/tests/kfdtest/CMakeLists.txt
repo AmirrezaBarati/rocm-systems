@@ -237,6 +237,7 @@ endif()
 
 set (SRC_FILES gtest-1.6.0/gtest-all.cpp
 
+  src/AqlDispatch.cpp
   src/AqlQueue.cpp
   src/BasePacket.cpp
   src/BaseDebug.cpp

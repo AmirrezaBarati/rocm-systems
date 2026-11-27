@@ -109,6 +109,8 @@ Assembler::Assembler(const uint32_t Gfxv) {
     SetTargetAsic(Gfxv);
     TextData = nullptr;
     TextSize = 0;
+    HasKd = false;
+    KernelEntryOffset = 0;
 }
 
 Assembler::~Assembler() {
@@ -155,6 +157,8 @@ void Assembler::FlushText() {
         delete[] TextData;
     TextData = nullptr;
     TextSize = 0;
+    HasKd = false;
+    KernelEntryOffset = 0;
 }
 
 /**
@@ -231,6 +235,48 @@ int Assembler::ExtractELFText(const char* RawData) {
     if (SectIdx >= NumSects) {
         outs() << "ASM Error: couldn't locate .text section\n";
         return -1;
+    }
+    const unsigned TextIdx = SectIdx;
+
+    // Look for an "<name>.kd" kernel descriptor symbol and its "<name>" entry
+    for (SectIdx = 0; SectIdx < NumSects; SectIdx++) {
+        if (SectHeader[SectIdx].sh_type != SHT_SYMTAB)
+            continue;
+
+        const Elf64_Shdr* SymTab = &SectHeader[SectIdx];
+        const Elf64_Sym* Syms = reinterpret_cast<const Elf64_Sym*>(RawData + SymTab->sh_offset);
+        const char* SymStr = RawData + SectHeader[SymTab->sh_link].sh_offset;
+        const size_t NumSyms = SymTab->sh_size / sizeof(Elf64_Sym);
+        std::string KernelName;
+
+        for (size_t i = 0; i < NumSyms; i++) {
+            std::string Name(SymStr + Syms[i].st_name);
+            const Elf64_Half Shndx = Syms[i].st_shndx;
+
+            if (Name.size() <= 3 || Name.compare(Name.size() - 3, 3, ".kd") ||
+                Shndx == SHN_UNDEF || Shndx >= NumSects)
+                continue;
+            if (HasKd) {
+                outs() << "ASM Error: more than one kernel descriptor\n";
+                return -1;
+            }
+
+            const Elf64_Shdr* KdSect = &SectHeader[Shndx];
+            if (Syms[i].st_value + KD_SIZE > KdSect->sh_size) {
+                outs() << "ASM Error: kernel descriptor " << Name << " is truncated\n";
+                return -1;
+            }
+            memcpy(KdData, RawData + KdSect->sh_offset + Syms[i].st_value, KD_SIZE);
+            HasKd = true;
+            KernelName = Name.substr(0, Name.size() - 3);
+        }
+
+        for (size_t i = 0; HasKd && i < NumSyms; i++) {
+            if (Syms[i].st_shndx == TextIdx && KernelName == (SymStr + Syms[i].st_name)) {
+                KernelEntryOffset = Syms[i].st_value;
+                break;
+            }
+        }
     }
 
     return 0;

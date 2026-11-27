@@ -13,7 +13,9 @@
 #include "SDMAPacket.hpp"
 #include "XgmiOptimizedSDMAQueue.hpp"
 #include "AqlQueue.hpp"
+#include "AqlDispatch.hpp"
 #include <algorithm>
+#include <functional>
 
 #include "Dispatch.hpp"
 
@@ -2281,6 +2283,151 @@ TEST_F(KFDQMTest, CreateAqlCpQueue) {
 
     ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
         this->CreateAqlCpQueue(gpuNode);
+    }));
+
+    TEST_END
+}
+
+void KFDQMTest::AqlDispatch(int gpuNode) {
+    const HSAuint32 familyId = GetFamilyIdFromNodeId(gpuNode);
+    if (familyId < FAMILY_AI) {
+        LOG() << "Skipping test: AQL code object v3 dispatch needs gfx9 or later." << std::endl;
+        return;
+    }
+
+    const unsigned int KNOWN_VALUE = 0xC0FFEE42;
+    HsaMemoryBuffer destBuf(PAGE_SIZE, gpuNode, /*zero*/true, /*local*/false);
+
+    // Template defaults: LLVM-generated descriptor, one wave, completion signal
+    ::AqlDispatch dispatch(*m_pAsm, gpuNode, AqlWriteValueIsa);
+    ASSERT_EQ_GPU(true, dispatch.IsValid(), gpuNode);
+
+    // Descriptor comes from the shader's AQL_KERNEL_DESCRIPTOR block
+    const amd_kernel_descriptor_t &kd = dispatch.Descriptor();
+    EXPECT_EQ_GPU(sizeof(AqlWriteValueArgs), kd.kernarg_size, gpuNode);
+    EXPECT_EQ_GPU(1, AMD_KD_GET(kd.kernel_code_properties, KD_PROP_ENABLE_SGPR_KERNARG_SEGMENT_PTR),
+                  gpuNode);
+    EXPECT_EQ_GPU(2, AMD_KD_GET(kd.compute_pgm_rsrc2, KD_RSRC2_USER_SGPR_COUNT), gpuNode);
+    LOG() << std::hex << "Descriptor: rsrc1=0x" << kd.compute_pgm_rsrc1
+          << " rsrc2=0x" << kd.compute_pgm_rsrc2 << " rsrc3=0x" << kd.compute_pgm_rsrc3
+          << " properties=0x" << kd.kernel_code_properties << std::dec
+          << " entry_offset=" << kd.kernel_code_entry_byte_offset << std::endl;
+    dispatch.Kernarg<AqlWriteValueArgs>() = {reinterpret_cast<uint64_t>(destBuf.As<void*>()),
+                                             KNOWN_VALUE, 0};
+
+    AqlQueue queue;
+    ASSERT_SUCCESS_GPU(queue.Create(gpuNode), gpuNode);
+
+    EXPECT_EQ_GPU(0, dispatch.Submit(queue), gpuNode);
+
+    EXPECT_TRUE_GPU(dispatch.Wait(), gpuNode)
+        << "completion signal not decremented, read_dispatch_id=" << queue.ReadDispatchId()
+        << " write_dispatch_id=" << queue.WriteDispatchId()
+        << " dest=0x" << std::hex << destBuf.As<volatile unsigned int*>()[0] << std::dec;
+    EXPECT_EQ_GPU(KNOWN_VALUE, destBuf.As<volatile unsigned int*>()[0], gpuNode);
+    EXPECT_EQ_GPU(1, queue.ReadDispatchId(), gpuNode);
+
+    EXPECT_SUCCESS_GPU(queue.Destroy(), gpuNode);
+}
+
+/* Dispatch AqlReadAllocIsa after letting configure() change the program
+ * resources, and return HW_REG_GPR_ALLOC / HW_REG_LDS_ALLOC as seen by the
+ * wave plus the VGPR count the descriptor asked for.
+ */
+static void AqlReadAlloc(Assembler &asmblr, int gpuNode,
+                         const std::function<void(::AqlDispatch &)> &configure,
+                         unsigned int *gprAlloc, unsigned int *ldsAlloc, unsigned int *vgprs) {
+    HsaMemoryBuffer outBuf(PAGE_SIZE, gpuNode, /*zero*/true, /*local*/false);
+    volatile unsigned int *out = outBuf.As<volatile unsigned int *>();
+    out[0] = out[1] = 0xdeadbeef;
+
+    ::AqlDispatch dispatch(asmblr, gpuNode, AqlReadAllocIsa);
+    ASSERT_EQ_GPU(true, dispatch.IsValid(), gpuNode);
+    dispatch.Kernarg<AqlReadAllocArgs>().output = reinterpret_cast<uint64_t>(outBuf.As<void *>());
+    configure(dispatch);
+    *vgprs = dispatch.VgprCount();
+
+    AqlQueue queue;
+    ASSERT_SUCCESS_GPU(queue.Create(gpuNode), gpuNode);
+    dispatch.Submit(queue);
+    ASSERT_TRUE(dispatch.Wait()) << "gpuNodeID: " << gpuNode << " dispatch did not complete";
+    *gprAlloc = out[0];
+    *ldsAlloc = out[1];
+    EXPECT_SUCCESS_GPU(queue.Destroy(), gpuNode);
+}
+
+/**
+ * KFDQMTest.AqlDispatchResources
+ *
+ * A test can set the VGPRs and LDS a dispatch allocates, either with
+ * AqlDispatch::SetVgprCount()/SetLdsSize() or by writing the program resource
+ * fields directly, and the wave gets exactly that: checked by reading back
+ * HW_REG_GPR_ALLOC / HW_REG_LDS_ALLOC from the wave. The register layout is
+ * only decoded for gfx12.0 (VGPR_SIZE and LDS_SIZE at bit 12, in 4-VGPR and
+ * 512-byte units); other targets just log the raw values.
+ */
+void KFDQMTest::AqlDispatchResources(int gpuNode) {
+    const HsaNodeProperties *props = m_NodeInfo.GetNodeProperties(gpuNode);
+    const HSAuint32 gfxv = GetGfxVersion(props);
+    const bool decode = (gfxv >> 16) == 12 && ((gfxv >> 8) & 0xff) == 0;
+
+    if (GetFamilyIdFromNodeId(gpuNode) < FAMILY_AI) {
+        LOG() << "Skipping test: AQL code object v3 dispatch needs gfx9 or later." << std::endl;
+        return;
+    }
+
+    struct Case {
+        const char *name;
+        std::function<void(::AqlDispatch &)> configure;
+        unsigned int expectVgprs;   // 0: whatever the descriptor says
+        unsigned int expectLds;     // bytes
+    };
+    const Case cases[] = {
+        {"default", [](::AqlDispatch &) {}, 0, 0},
+        {"SetVgprCount(32)", [](::AqlDispatch &d) { d.SetVgprCount(32); }, 32, 0},
+        {"SetVgprCount(128)", [](::AqlDispatch &d) { d.SetVgprCount(128); }, 128, 0},
+        {"SetVgprCount(256)", [](::AqlDispatch &d) { d.SetVgprCount(256); }, 256, 0},
+        {"SetLdsSize(4096)", [](::AqlDispatch &d) { d.SetLdsSize(4096); }, 0, 4096},
+        {"SetLdsSize(65536)", [](::AqlDispatch &d) { d.SetLdsSize(65536); }, 0, 65536},
+        {"SetVgprCount(64)+SetLdsSize(16384)",
+         [](::AqlDispatch &d) { d.SetVgprCount(64); d.SetLdsSize(16384); }, 64, 16384},
+        // Raw program resource / packet fields, no helpers
+        {"raw rsrc1 + group_segment_size", [](::AqlDispatch &d) {
+             AMD_KD_SET(d.Descriptor().compute_pgm_rsrc1, KD_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT, 5);
+             d.Packet().group_segment_size = 8192;
+         }, 0, 8192},
+    };
+
+    for (const Case &c : cases) {
+        unsigned int gpr = 0, lds = 0, vgprs = 0;
+        ASSERT_NO_FATAL_FAILURE(AqlReadAlloc(*m_pAsm, gpuNode, c.configure, &gpr, &lds, &vgprs));
+        LOG() << c.name << ": descriptor VGPRs=" << std::dec << vgprs << std::hex
+              << " GPR_ALLOC=0x" << gpr << " LDS_ALLOC=0x" << lds << std::dec << std::endl;
+
+        if (c.expectVgprs)
+            EXPECT_EQ_GPU(c.expectVgprs, vgprs, gpuNode) << c.name;
+        if (!decode)
+            continue;
+        EXPECT_EQ_GPU(vgprs, (((gpr >> 12) & 0xff) + 1) * 4, gpuNode) << c.name << ": HW VGPRs";
+        EXPECT_EQ_GPU(c.expectLds, ((lds >> 12) & 0x1ff) * 512, gpuNode) << c.name << ": HW LDS";
+    }
+}
+
+TEST_F(KFDQMTest, AqlDispatchResources) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->AqlDispatchResources(gpuNode);
+    }));
+
+    TEST_END
+}
+
+TEST_F(KFDQMTest, AqlDispatch) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->AqlDispatch(gpuNode);
     }));
 
     TEST_END

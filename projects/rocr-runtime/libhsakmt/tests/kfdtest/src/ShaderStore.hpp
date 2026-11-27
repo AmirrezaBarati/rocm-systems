@@ -24,6 +24,7 @@
 #ifndef _SHADERSTORE_H_
 #define _SHADERSTORE_H_
 
+#include <stdint.h>
 #include <vector>
 
 /* KFDASMTest List */
@@ -32,6 +33,20 @@ extern const std::vector<const char*> ShaderList;
 /* Common */
 extern const char *NoopIsa;
 extern const char *CopyDwordIsa;
+extern const char *AqlWriteValueIsa;
+/* Kernargs of AqlWriteValueIsa; must match its .amdhsa_kernarg_size */
+struct AqlWriteValueArgs {
+    uint64_t dest;
+    uint32_t value;
+    uint32_t reserved;
+};
+static_assert(sizeof(AqlWriteValueArgs) == 16, "AqlWriteValueIsa .amdhsa_kernarg_size");
+extern const char *AqlReadAllocIsa;
+/* Kernargs of AqlReadAllocIsa; must match its .amdhsa_kernarg_size */
+struct AqlReadAllocArgs {
+    uint64_t output;        // [0] = HW_REG_GPR_ALLOC, [1] = HW_REG_LDS_ALLOC
+};
+static_assert(sizeof(AqlReadAllocArgs) == 8, "AqlReadAllocIsa .amdhsa_kernarg_size");
 extern const char *CopyWordsIsa;
 extern const char *BlitCopyIsa;
 extern const char *CopyPageIsa;

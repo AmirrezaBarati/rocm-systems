@@ -65,6 +65,12 @@ class Assembler {
       char* TextData;
       size_t TextSize;
 
+      /* From an .amdhsa_kernel block, if the source has one */
+      static const size_t KD_SIZE = 64;
+      char KdData[KD_SIZE];
+      bool HasKd;
+      size_t KernelEntryOffset;
+
       void SetTargetAsic(const uint32_t Gfxv);
 
       void FlushText();
@@ -82,6 +88,17 @@ class Assembler {
       const char* GetInstrStream();
       const size_t GetInstrStreamSize();
       int CopyInstrStream(char* OutBuf, const size_t BufSize = PAGE_SIZE);
+
+      /* Kernel descriptor LLVM generated from the source's .amdhsa_kernel
+       * block (the "<name>.kd" symbol). kernel_code_entry_byte_offset is left
+       * unresolved by the assembler (it is a relocation); the caller sets it
+       * once it knows where the code and descriptor are placed.
+       */
+      bool HasKernelDescriptor() const { return HasKd; }
+      const void* GetKernelDescriptor() const { return HasKd ? KdData : nullptr; }
+      size_t GetKernelDescriptorSize() const { return KD_SIZE; }
+      /* Offset of the kernel's entry symbol within the instruction stream */
+      size_t GetKernelEntryOffset() const { return KernelEntryOffset; }
 
       int RunAssemble(const char* const AssemblySource);
       int RunAssembleBuf(const char* const AssemblySource, char* OutBuf,

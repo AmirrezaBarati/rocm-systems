@@ -61,10 +61,8 @@ HSAKMT_STATUS BaseQueue::Create(unsigned int NodeId, unsigned int size, HSAuint6
                         /*isScratch */ false, /* isReadOnly */false, /* isUncached */true,
                         /* NonPaged */ stall);
 
-    if (type == HSA_QUEUE_COMPUTE_AQL) {
-        m_Resources.Queue_read_ptr_aql = &pointers[0];
-        m_Resources.Queue_write_ptr_aql = &pointers[1];
-    }
+    if (type == HSA_QUEUE_COMPUTE_AQL)
+        SetAqlPointers(pointers);
 
     if (type == HSA_QUEUE_SDMA_BY_ENG_ID)
         status = HSAKMT_CALL(hsaKmtCreateQueueExt, m_KFDContext,

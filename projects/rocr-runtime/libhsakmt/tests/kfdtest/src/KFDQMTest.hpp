@@ -109,6 +109,8 @@ class KFDQMTest : public KFDBaseComponentTest {
     void MultipleCpQueuesStressDispatch(int gpuNode);
     void CpuWriteCoherence(int gpuNode);
     void CreateAqlCpQueue(int gpuNode);
+    void AqlDispatch(int gpuNode);
+    void AqlDispatchResources(int gpuNode);
     void QueueLatency(int gpuNode);
     void CpQueueWraparound(int gpuNode);
     void SdmaQueueWraparound(int gpuNode);

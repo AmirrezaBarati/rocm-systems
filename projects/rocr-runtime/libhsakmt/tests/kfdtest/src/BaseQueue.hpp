@@ -115,6 +115,11 @@ class BaseQueue {
     // @return Expected m_Resources.Queue_read_ptr when all packets consumed
     virtual unsigned int RptrWhenConsumed() = 0;
     virtual PACKETTYPE PacketTypeSupported() = 0;
+    // Point the AQL read/write dispatch ids into the caller's pointers buffer
+    virtual void SetAqlPointers(HSAuint64 *pointers) {
+        m_Resources.Queue_read_ptr_aql = &pointers[0];
+        m_Resources.Queue_write_ptr_aql = &pointers[1];
+    }
 
  private:
     // Some tests(such as exception) may not need wait pm4 packet consumption on CZ.
