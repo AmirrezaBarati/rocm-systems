@@ -24,6 +24,7 @@
 #include <tuple>
 #include "KFDCWSRTest.hpp"
 #include "Dispatch.hpp"
+#include "AqlDispatch.hpp"
 
 void KFDCWSRTest::SetUp() {
     ROUTINE_START
@@ -180,6 +181,107 @@ INSTANTIATE_TEST_CASE_P(
             std::make_tuple(1024, 1000) /* Multi Wave Test, 1000 CWSR Triggers */
     )
 );
+
+/**
+ * KFDCWSRTest.AqlBasicTest
+ *
+ * AQL version of BasicTest/0: one wave of AqlPersistentIterateIsa, dispatched
+ * with an AQL kernel dispatch packet, is context saved and restored
+ * AQL_CWSR_COUNT times by dequeueing and requeueing its queue.
+ *
+ * Each cycle checks that, while the queue is dequeued, CP saved wave state
+ * (hsaKmtGetQueueInfo save area and control stack are non-empty) and the wave
+ * makes no progress; after requeue it makes progress again with its known
+ * VGPR and SGPR values intact. Then the wave is told to exit and its
+ * completion signal must fire.
+ */
+void KFDCWSRTest::AqlBasicTest(int gpuNode) {
+    const HSAuint32 familyId = GetFamilyIdFromNodeId(gpuNode);
+    const int AQL_CWSR_COUNT = 10;
+    const int delayMult = (g_IsEmuMode ? 20 : 1);
+    const unsigned int STOP_VALUE = 0x12345678;
+    const unsigned int VGPR_VALUE = 0x87654321;
+    const unsigned int SGPR_VALUE = 0x5a5a1234;
+
+    if (familyId < FAMILY_AI || !checkCWSREnabled()) {
+        LOG() << "Skipping test: needs CWSR and AQL code object v3 (gfx9+)." << std::endl;
+        return;
+    }
+
+    Assembler *pAsm = GetAssemblerFromNodeId(gpuNode);
+    ASSERT_NOTNULL_GPU(pAsm, gpuNode);
+
+    HsaMemoryBuffer inputBuf(PAGE_SIZE, gpuNode, /*zero*/true, /*local*/false);
+    HsaMemoryBuffer outputBuf(PAGE_SIZE, gpuNode, /*zero*/true, /*local*/false);
+    volatile unsigned int *input = inputBuf.As<volatile unsigned int *>();
+    volatile unsigned int *output = outputBuf.As<volatile unsigned int *>();
+    output[0] = VGPR_VALUE;
+
+    AqlDispatch dispatch(*pAsm, gpuNode, AqlPersistentIterateIsa);
+    ASSERT_EQ_GPU(true, dispatch.IsValid(), gpuNode);
+    dispatch.Kernarg<AqlPersistentIterateArgs>() = {
+        reinterpret_cast<uint64_t>(inputBuf.As<void *>()),
+        reinterpret_cast<uint64_t>(outputBuf.As<void *>()),
+        SGPR_VALUE, 0};
+
+    AqlQueue queue;
+    ASSERT_SUCCESS_GPU(queue.Create(gpuNode), gpuNode);
+    dispatch.Submit(queue);
+
+    // Wait for the wave to start iterating
+    HSAuint64 start = GetSystemTickCountInMicroSec();
+    while (output[1] == 0 && GetSystemTickCountInMicroSec() - start < 5000000ull * delayMult)
+        Delay(1);
+    ASSERT_NE_GPU(0, output[1], gpuNode) << "wave did not start, read_dispatch_id="
+                                         << queue.ReadDispatchId();
+
+    for (int i = 0; i < AQL_CWSR_COUNT; i++) {
+        // Dequeue: CP preempts the queue and saves the wave
+        ASSERT_SUCCESS_GPU(queue.Update(0, BaseQueue::DEFAULT_PRIORITY, false), gpuNode);
+        Delay(5 * delayMult);
+
+        HsaQueueInfo info = {};
+        ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtGetQueueInfo, m_hsakmt_current_ctx,
+                                       queue.GetResource()->QueueId, &info), gpuNode);
+        EXPECT_GT(info.SaveAreaSizeInBytes, 0u) << "no wave state saved, cycle " << i;
+        EXPECT_GT(info.ControlStackUsedInBytes, 0u) << "no control stack, cycle " << i;
+
+        // Saved wave must not run
+        unsigned int countSaved = output[1];
+        Delay(5 * delayMult);
+        EXPECT_EQ_GPU(countSaved, output[1], gpuNode) << "wave ran while dequeued, cycle " << i;
+
+        // Requeue: CP restores the wave
+        ASSERT_SUCCESS_GPU(queue.Update(100, BaseQueue::DEFAULT_PRIORITY, false), gpuNode);
+        Delay(50 * delayMult);
+
+        EXPECT_NE_GPU(countSaved, output[1], gpuNode) << "wave did not resume, cycle " << i;
+        EXPECT_EQ_GPU(VGPR_VALUE, output[0], gpuNode) << "VGPR corrupted, cycle " << i;
+        EXPECT_EQ_GPU(SGPR_VALUE, output[2], gpuNode) << "SGPR corrupted, cycle " << i;
+
+        if (i == 0)
+            LOG() << std::dec << "Saved " << info.SaveAreaSizeInBytes << " bytes of wave state, "
+                  << info.ControlStackUsedInBytes << " bytes of control stack" << std::endl;
+    }
+
+    LOG() << std::dec << AQL_CWSR_COUNT << " CWSRs done, " << output[1] << " iterations; stopping wave"
+          << std::endl;
+    *input = STOP_VALUE;
+
+    EXPECT_TRUE_GPU(dispatch.Wait(), gpuNode) << "completion signal not decremented";
+    EXPECT_EQ_GPU(1, queue.ReadDispatchId(), gpuNode);
+    EXPECT_SUCCESS_GPU(queue.Destroy(), gpuNode);
+}
+
+TEST_F(KFDCWSRTest, AqlBasicTest) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->AqlBasicTest(gpuNode);
+    }));
+
+    TEST_END
+}
 
 /**
  * KFDCWSRTest.InterruptRestore

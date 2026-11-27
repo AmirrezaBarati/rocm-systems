@@ -37,6 +37,7 @@ class KFDCWSRTest : public KFDBaseComponentTest,
 
     void BasicTest(int gpuNode);
     void InterruptRestore(int gpuNode);
+    void AqlBasicTest(int gpuNode);
 
  protected:
     virtual void SetUp();

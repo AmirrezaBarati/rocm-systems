@@ -33,6 +33,7 @@ const std::vector<const char*> ShaderList = {
     BlitCopyIsa,
     CopyPageIsa,
     AqlWriteValueIsa,
+    AqlPersistentIterateIsa,
     AqlReadAllocIsa,
     InfiniteLoopIsa,
     AtomicIncIsa,
@@ -327,6 +328,80 @@ const char *AqlWriteValueIsa =
         s_endpgm
 
         AQL_KERNEL_DESCRIPTOR aql_write_value, 16, 3, 8
+)";
+
+/* AQL kernel for CWSR tests (see AqlDispatch): one wave loops until
+ * *input == 0x12345678. Every iteration it stores, to output:
+ *   output[0] = VGPR v6 (loaded once from output[0]: known VGPR value)
+ *   output[1] = VGPR v7 (iteration counter: shows progress)
+ *   output[2] = SGPR s8 (loaded once from kernargs: known SGPR value)
+ * A context save/restore that loses register state changes output[0]/[2].
+ * Kernargs: AqlPersistentIterateArgs.
+ */
+const char *AqlPersistentIterateIsa =
+    SHADER_START
+    SHADER_MACROS_U32
+    SHADER_MACROS_FLAT
+    SHADER_MACROS_AQL
+    R"(
+        .p2align 8
+        .type aql_persistent_iterate,@function
+        aql_persistent_iterate:
+        AQL_KERNEL_PROLOGUE
+        .if (.amdgcn.gfx_generation_number >= 12)
+            s_load_b128 s[4:7], s[0:1], 0x0     // s[4:5] input, s[6:7] output
+            s_load_b32 s8, s[0:1], 0x10         // known SGPR value
+            s_wait_kmcnt 0
+        .else
+            s_load_dwordx4 s[4:7], s[0:1], 0x0
+            s_load_dword s8, s[0:1], 0x10
+            s_waitcnt lgkmcnt(0)
+        .endif
+        s_add_u32               s10, s6, 4      // s[10:11] = &output[1]
+        s_addc_u32              s11, s7, 0
+        s_add_u32               s12, s6, 8      // s[12:13] = &output[2]
+        s_addc_u32              s13, s7, 0
+        v_mov_b32               v4, s6
+        v_mov_b32               v5, s7
+        v_mov_b32               v10, s10
+        v_mov_b32               v11, s11
+        v_mov_b32               v12, s12
+        v_mov_b32               v13, s13
+
+        // Known VGPR value
+        .if (.amdgcn.gfx_generation_number >= 12)
+            FLAT_LOAD_DWORD_NSS v6, v[4:5] scope:SCOPE_SYS
+            s_wait_loadcnt 0
+        .else
+            FLAT_LOAD_DWORD_NSS v6, v[4:5] glc
+            s_waitcnt vmcnt(0) & lgkmcnt(0)
+        .endif
+        v_mov_b32               v7, 0
+
+        LOOP:
+        v_mov_b32               v8, s8
+        .if (.amdgcn.gfx_generation_number >= 12)
+            FLAT_STORE_DWORD_NSS v[4:5], v6 scope:SCOPE_SYS
+            FLAT_STORE_DWORD_NSS v[10:11], v7 scope:SCOPE_SYS
+            FLAT_STORE_DWORD_NSS v[12:13], v8 scope:SCOPE_SYS
+            s_load_b32 s9, s[4:5], 0x0 scope:SCOPE_SYS
+            s_wait_kmcnt 0
+        .else
+            FLAT_STORE_DWORD_NSS v[4:5], v6 glc slc
+            FLAT_STORE_DWORD_NSS v[10:11], v7 glc slc
+            FLAT_STORE_DWORD_NSS v[12:13], v8 glc slc
+            s_load_dword s9, s[4:5], 0x0 glc
+            s_waitcnt lgkmcnt(0)
+        .endif
+        V_ADD_CO_U32            v7, 1, v7
+        s_cmp_eq_u32            s9, 0x12345678
+        s_cbranch_scc1          L_QUIT
+        s_branch                LOOP
+
+        L_QUIT:
+        s_endpgm
+
+        AQL_KERNEL_DESCRIPTOR aql_persistent_iterate, 24, 14, 14
 )";
 
 /* AQL kernel: writes the wave's HW_REG_GPR_ALLOC and HW_REG_LDS_ALLOC

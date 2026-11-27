@@ -41,6 +41,15 @@ struct AqlWriteValueArgs {
     uint32_t reserved;
 };
 static_assert(sizeof(AqlWriteValueArgs) == 16, "AqlWriteValueIsa .amdhsa_kernarg_size");
+extern const char *AqlPersistentIterateIsa;
+/* Kernargs of AqlPersistentIterateIsa; must match its .amdhsa_kernarg_size */
+struct AqlPersistentIterateArgs {
+    uint64_t input;         // shader exits once *input == 0x12345678
+    uint64_t output;        // 3 dwords, see AqlPersistentIterateIsa
+    uint32_t sgprValue;     // known value kept in an SGPR
+    uint32_t reserved;
+};
+static_assert(sizeof(AqlPersistentIterateArgs) == 24, "AqlPersistentIterateIsa .amdhsa_kernarg_size");
 extern const char *AqlReadAllocIsa;
 /* Kernargs of AqlReadAllocIsa; must match its .amdhsa_kernarg_size */
 struct AqlReadAllocArgs {
