@@ -625,6 +625,7 @@ add_executable(
     rdna4_dot_dpp_test.cpp
     rdna1_valu_test.cpp
     rdna4_memory_test.cpp
+    legacy_memory_displacement_encoded_fields_test.cpp
     memory_displacement_encoded_fields_test.cpp
     rdna4_encoded_fields_test.cpp
     readlane_selector_test.cpp
@@ -1429,6 +1430,7 @@ add_executable(
     patch/fault_injection/gfx1251_lds_test.cpp
     patch/fault_injection/cdna_lds_wrong_address_test.cpp
     patch/fault_injection/atomic_ds_test.cpp
+    patch/fault_injection/atomic_legacy_test.cpp
 )
 target_include_directories(
     rocjitsu_fault_injection_tests
@@ -1482,6 +1484,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/gfx1251_lds_cli_test.cpp
         patch/fault_injection/gfx1100_lds_cli_test.cpp
         patch/fault_injection/cdna_lds_cli_test.cpp
+        patch/fault_injection/atomic_legacy_cli_test.cpp
     )
     target_include_directories(
         rocjitsu_fault_mutation_cli_tests
