@@ -385,17 +385,17 @@ and VOP3 floating-point comparisons.
 
 ```json
 "arithmetic": {
-  "semantics": "compatibility"
+  "semantics": "loose"
 }
 ```
 
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
-| `loose` | 0 | Loose arithmetic | No |
+| `loose` (default) | 0 | Loose arithmetic | No |
 | `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
 | `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
 | `bit_exact_empirical` | 3 | Forbidden | Required |
-| `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
+| `compatibility` (temporary) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
 Modes 4–6 are reserved and unavailable. Strict requests fail through the
@@ -403,14 +403,14 @@ instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
 
 A supplied top-level object overrides every CU's policy; an omitted `semantics`
-field uses mode 7. Without that object, CU topology `config` entries may set
+field uses mode 0. Without that object, CU topology `config` entries may set
 `arithmetic_semantics` individually. Unknown semantics names and per-CU keys starting with `arithmetic_` other than
 `arithmetic_semantics` are rejected, including invalid per-CU policies hidden by a top-level
 override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 0; existing configurations need no migration.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 

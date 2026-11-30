@@ -3807,6 +3807,7 @@ TEST(Cdna4OmodExecutionTest, MulExceptionReportingUsesEffectiveOmod) {
   amdgpu::L2Cache l2("cdna4_mul_exception_omod_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   cfg.arch = rocjitsu::IsaFamily::Cdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
@@ -3866,6 +3867,7 @@ TEST(NewerOmodExecutionTest, MulReportsOnlyPermittedExceptionClasses) {
       amdgpu::L2Cache l2(std::string(test_case.name) + "_mul_omod_exceptions_l2");
 
       amdgpu::ComputeUnitCore::Config cfg{};
+      cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
       cfg.arch = test_case.arch;
       cfg.num_wf_slots = 1;
       cfg.sgprs_per_wf = 106;
@@ -8102,6 +8104,7 @@ TEST(Rdna4ScalarF16Test, AddAndFmacConsumeFp16OvflMode) {
   amdgpu::L2Cache l2("rdna4_scalar_f16_add_mode_l2");
 
   amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   cfg.arch = rocjitsu::IsaFamily::Rdna4;
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 106;
@@ -9526,6 +9529,7 @@ TEST(Cdna1ValuTest, AccumulatorInputsAndVectorResults) {
   amdgpu::GpuMemory memory("gfx908_valu");
   amdgpu::L2Cache cache("gfx908_valu_l2");
   amdgpu::ComputeUnitCore::Config config{};
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   config.arch = rocjitsu::IsaFamily::Cdna1;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 104;
@@ -12307,6 +12311,7 @@ TEST(RdnaDot2Bf16ExecutionTest, TruncationAndSubnormalsMatchEachTarget) {
     amdgpu::GpuMemory memory("dot2_policy_memory");
     amdgpu::L2Cache cache("dot2_policy_cache");
     amdgpu::ComputeUnitCore::Config config{};
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -12519,6 +12524,7 @@ TEST(SdwaOutputScalingTest, HonorsFormatModesAndDestinationPlacement) {
       amdgpu::GpuMemory memory("sdwa_omod_memory");
       amdgpu::L2Cache cache("sdwa_omod_cache");
       amdgpu::ComputeUnitCore::Config config{};
+      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
       config.arch = architecture.arch;
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 106;

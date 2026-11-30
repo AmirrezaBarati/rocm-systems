@@ -53,13 +53,13 @@ TEST_F(ArithConfigTest, DefaultsAndTopLevelPolicyReachExecution) {
   config::LoadedConfig defaults;
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config(""), defaults));
   auto *cu = defaults.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
-  EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::Compatibility);
-  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
-  config::LoadedConfig loose;
-  ASSERT_TRUE(
-      test::load_valid_config_from_string(arithmetic_config(R"({"semantics":"loose"})"), loose));
-  cu = loose.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::Loose);
   EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
+  config::LoadedConfig compatibility;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      arithmetic_config(R"({"semantics":"compatibility"})"), compatibility));
+  cu = compatibility.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
 }
 
 TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
@@ -79,7 +79,7 @@ TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config("{}"), loaded));
   EXPECT_EQ(loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                 RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY);
+            RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST_F(ArithConfigTest, RejectsMisspelledFieldsWithoutRestrictingOtherObjects) {
@@ -141,7 +141,7 @@ TEST_F(ArithConfigTest, TopLevelOverridesPerCuButDoesNotHideInvalidPolicies) {
   ASSERT_TRUE(test::load_valid_config_from_string(empty_override, empty));
   EXPECT_EQ(empty.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                 RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY);
+            RJ_ARITH_SEMANTICS_LOOSE);
   json.insert(json.find('{') + 1,
               R"("arithmetic":{"semantics":"bit_exact_empirical_no_fp_status"},)");
   config::LoadedConfig overridden;
@@ -343,8 +343,7 @@ TEST_F(ArithConfigTest, MissingCheckpointStatePolicyInheritsTemplate) {
     ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored));
     EXPECT_EQ(restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
                   RJ_ARITH_SEMANTICS_MASK,
-              strict_template ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                              : RJ_ARITH_SEMANTICS_COMPATIBILITY);
+              strict_template ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL : RJ_ARITH_SEMANTICS_LOOSE);
   }
 }
 

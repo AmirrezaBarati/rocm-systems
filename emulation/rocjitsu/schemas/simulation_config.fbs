@@ -6,9 +6,9 @@
 
 namespace rocjitsu.fb;
 
-/// CPU arithmetic semantics. Omission selects temporary compatibility mode (7).
+/// CPU arithmetic semantics. Omission selects loose mode (0).
 table ArithmeticPolicyConfig {
-  /// One arithmetic semantics name; omission selects compatibility.
+  /// One arithmetic semantics name; omission selects loose.
   semantics: string;
 }
 
