@@ -254,7 +254,9 @@ ncclResult_t ncclProfilerProbeGpuClock(unsigned long long* devOut, cudaStream_t 
 // ---------------------------------------------------------------------------
 // fp8 widen / narrow launchers (widened fp8 ReduceScatter).
 // ---------------------------------------------------------------------------
-static dim3 rcclFp8CastGrid(size_t n) { return dim3((unsigned)std::min<size_t>(divUp(n, 512), 4096), 1, 1); }
+static dim3 rcclFp8CastGrid(size_t n) {
+  return dim3((unsigned)std::min<size_t>(divUp(n, 512), 4096), 1, 1);
+}
 
 ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
                                 ncclDataType_t type, cudaStream_t stream) {
@@ -263,9 +265,14 @@ ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, s
   if (n == 0) return ncclSuccess;
   void const* kernel;
   switch (type) {
-  case ncclFloat8e4m3: kernel = (void const*)&fp8WidenKernel<OneRankFloat8e4m3>; break;
-  case ncclFloat8e5m2: kernel = (void const*)&fp8WidenKernel<OneRankFloat8e5m2>; break;
-  default: return ncclInvalidArgument;
+  case ncclFloat8e4m3:
+    kernel = (void const*)&fp8WidenKernel<OneRankFloat8e4m3>;
+    break;
+  case ncclFloat8e5m2:
+    kernel = (void const*)&fp8WidenKernel<OneRankFloat8e5m2>;
+    break;
+  default:
+    return ncclInvalidArgument;
   }
   void* args[5] = {&dst, &src, &rowStride, &chunk, &n};
   CUDACHECK(cudaLaunchKernel(kernel, rcclFp8CastGrid(n), dim3(512, 1, 1), args, 0, stream));
@@ -280,9 +287,14 @@ ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, ncclData
   if (n == 0) return ncclSuccess;
   void const* kernel;
   switch (type) {
-  case ncclFloat8e4m3: kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e4m3>; break;
-  case ncclFloat8e5m2: kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e5m2>; break;
-  default: return ncclInvalidArgument;
+  case ncclFloat8e4m3:
+    kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e4m3>;
+    break;
+  case ncclFloat8e5m2:
+    kernel = (void const*)&fp8NarrowKernel<OneRankFloat8e5m2>;
+    break;
+  default:
+    return ncclInvalidArgument;
   }
   void* args[3] = {&dst, &src, &n};
   CUDACHECK(cudaLaunchKernel(kernel, rcclFp8CastGrid(n), dim3(512, 1, 1), args, 0, stream));

@@ -1284,7 +1284,8 @@ static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recv
   cudaError_t err = cudaMallocAsync((void**)&scratch, chunk * perElem, stream);
   if (err != cudaSuccess) {
     WARN("fp8 widened ReduceScatter: cannot allocate %zu bytes of scratch (%s); set RCCL_FP8_RS_WIDEN_MIN_RANKS=0 "
-         "to use the fp8 ring", chunk * perElem, cudaGetErrorString(err));
+         "to use the fp8 ring",
+         chunk * perElem, cudaGetErrorString(err));
     (void)cudaGetLastError();
     ret = ncclUnhandledCudaError;
     goto restore;
