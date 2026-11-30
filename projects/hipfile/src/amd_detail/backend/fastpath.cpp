@@ -22,6 +22,7 @@
 #include <hip/hip_runtime_api.h>
 #include <linux/stat.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <syslog.h>
 #include <system_error>
@@ -199,11 +200,18 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
         throw BackendDisabled();
     }
 
+    // score() rejects files without an unbuffered fd, so this only fails if
+    // the IO was sent here without being scored
+    const optional<int> unbuffered_fd{file->unbufferedFd()};
+    if (!unbuffered_fd) {
+        throw std::logic_error("Fastpath IO requires an unbuffered file descriptor");
+    }
+
     void *devptr{reinterpret_cast<void *>(reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset)};
     hipAmdFileHandle_t handle{};
     size_t             nbytes{};
 
-    handle.fd = file->unbufferedFd().value();
+    handle.fd = *unbuffered_fd;
 
     if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
         throw std::invalid_argument("The selected file or buffer region is invalid");
