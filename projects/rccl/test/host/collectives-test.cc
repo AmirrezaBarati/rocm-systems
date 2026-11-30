@@ -35,6 +35,7 @@
 #include "fakes/nccl_fakes.h"
 #include "fakes/nccl_stubs.h"
 #include "fakes/rccl_wrap_fakes.h"
+#include "fakes/sched_stubs.h"
 #include "fakes/recorder_fakes.h"
 #include "fakes/strongstream_stubs.h"
 #include "fakes/sym_kernels_fakes.h"
@@ -2153,6 +2154,185 @@ TEST_F(CollectivesMicrotest, ReduceScatter_EmptyDirectCallIsANoOp) {
   EXPECT_EQ(ncclSuccess, ReduceScatter(0));
   EXPECT_TRUE(fake.enqueued.empty());
   EXPECT_FALSE(comm_->enableDirectReduceScatter);
+}
+
+// fp8 ReduceScatter widened to float (AICOMRCCL-4020): widen each column chunk, run a float ReduceScatter on it
+// through ncclReduceScatter_impl, then narrow the result back to fp8. The float call selects again, and the hook
+// below sends it to the native path, so it shows up as an enqueued float ReduceScatter.
+class CollectivesFp8WidenMicrotest : public CollectivesMicrotest {
+ protected:
+  struct Widen {
+    float* dst;
+    const void* src;
+    size_t rowStride, nRows, chunk;
+    ncclDataType_t type;
+  };
+  struct Narrow {
+    void* dst;
+    const float* src;
+    size_t n;
+    ncclDataType_t type;
+  };
+
+  void TearDown() override {
+    ResetSchedStubs();
+    for (void* p : allocs_) std::free(p);
+    CollectivesMicrotest::TearDown();
+  }
+
+  ncclResult_t Fp8ReduceScatter(size_t count, ncclRedOp_t op = ncclAvg) {
+    return ncclReduceScatter_impl(fp8Send_.data(), fp8Recv_.data(), count, ncclFloat8e4m3, op, comm_.get(), stream_);
+  }
+
+  std::vector<ncclDataType_t> selectTypes_;
+  std::vector<std::pair<void*, size_t>> mallocs_;
+  std::vector<void*> frees_, allocs_;
+  std::vector<Widen> widens_;
+  std::vector<Narrow> narrows_;
+  hipError_t mallocResult_ = hipSuccess;
+  ncclResult_t widenResult_ = ncclSuccess;
+  int64_t scratchMb_ = -1;  // -1: the RCCL_PARAM default
+  std::vector<uint8_t> fp8Send_ = std::vector<uint8_t>(kCount * kNRanks);
+  std::vector<uint8_t> fp8Recv_ = std::vector<uint8_t>(kCount * kNRanks);
+
+  ScopedHook<ncclResult_t(ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t, bool, rcclCollDecision*,
+                          bool)>
+      select_{g_rcclSelectReduceScatter, [this](ncclComm*, const void*, void*, size_t, ncclDataType_t type,
+                                                ncclRedOp_t, bool, rcclCollDecision* d, bool) {
+        fake.trace.push_back("select");
+        selectTypes_.push_back(type);
+        *d = rcclCollDecision{};
+        d->algo = type == ncclFloat8e4m3 ? (int)RCCL_FP8_WIDEN_REDUCESCATTER : NCCL_ALGO_RING;
+        return ncclSuccess;
+      }};
+  ScopedHook<hipError_t(void**, size_t, hipStream_t)> malloc_{g_hipMallocAsync,
+                                                              [this](void** ptr, size_t size, hipStream_t st) {
+                                                                fake.trace.push_back("mallocAsync");
+                                                                EXPECT_EQ(stream_, st);
+                                                                *ptr = nullptr;
+                                                                if (mallocResult_ != hipSuccess) return mallocResult_;
+                                                                *ptr = std::malloc(size);
+                                                                allocs_.push_back(*ptr);
+                                                                mallocs_.push_back({*ptr, size});
+                                                                return hipSuccess;
+                                                              }};
+  ScopedHook<hipError_t(void*, hipStream_t)> free_{g_hipFreeAsync, [this](void* ptr, hipStream_t st) {
+    fake.trace.push_back("freeAsync");
+    EXPECT_EQ(stream_, st);
+    frees_.push_back(ptr);
+    return hipSuccess;
+  }};
+  ScopedHook<ncclResult_t(float*, void const*, size_t, size_t, size_t, ncclDataType_t, hipStream_t)> widen_{
+      g_rcclLaunchFp8Widen, [this](float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                   ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("widen");
+        EXPECT_EQ(stream_, st);
+        widens_.push_back({dst, src, rowStride, nRows, chunk, type});
+        return widenResult_;
+      }};
+  ScopedHook<ncclResult_t(void*, float const*, size_t, ncclDataType_t, hipStream_t)> narrow_{
+      g_rcclLaunchFp8Narrow, [this](void* dst, float const* src, size_t n, ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("narrow");
+        EXPECT_EQ(stream_, st);
+        narrows_.push_back({dst, src, n, type});
+        return ncclSuccess;
+      }};
+  ScopedHook<int64_t(const char*, int64_t)> scratchParam_{g_loadParam, [this](const char* env, int64_t deftVal) {
+    params_.push_back(env);
+    return (scratchMb_ >= 0 && std::string(env) == "RCCL_FP8_RS_WIDEN_SCRATCH_MB") ? scratchMb_ : deftVal;
+  }};
+};
+
+TEST_F(CollectivesFp8WidenMicrotest, WidensReducesInFloatAndNarrowsOnce) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount));
+  EXPECT_EQ((std::vector<std::string>{"record", "select", "setDevice 3", "mallocAsync", "widen", "record", "select",
+                                      "enqueue ReduceScatter", "narrow", "freeAsync", "setDevice 9"}),
+            fake.trace);
+  EXPECT_EQ((std::vector<ncclDataType_t>{ncclFloat8e4m3, ncclFloat32}), selectTypes_);
+  ASSERT_EQ(1u, mallocs_.size());
+  float* scratch = static_cast<float*>(mallocs_[0].first);
+  EXPECT_EQ(kCount * (kNRanks + 1) * sizeof(float), mallocs_[0].second);
+  ASSERT_EQ(1u, widens_.size());
+  EXPECT_EQ(scratch, widens_[0].dst);
+  EXPECT_EQ(fp8Send_.data(), widens_[0].src);
+  EXPECT_EQ(kCount, widens_[0].rowStride);
+  EXPECT_EQ((size_t)kNRanks, widens_[0].nRows);
+  EXPECT_EQ(kCount, widens_[0].chunk);
+  EXPECT_EQ(ncclFloat8e4m3, widens_[0].type);
+  ASSERT_EQ(1u, fake.enqueued.size());
+  const ncclInfo& rs = Info(0);
+  EXPECT_EQ(ncclFloat32, rs.datatype);
+  EXPECT_EQ(ncclAvg, rs.op);
+  EXPECT_EQ(kCount, rs.count);
+  EXPECT_EQ(scratch, rs.sendbuff);
+  EXPECT_EQ(scratch + kCount * kNRanks, rs.recvbuff);
+  ASSERT_EQ(1u, narrows_.size());
+  EXPECT_EQ(fp8Recv_.data(), narrows_[0].dst);
+  EXPECT_EQ(scratch + kCount * kNRanks, narrows_[0].src);
+  EXPECT_EQ(kCount, narrows_[0].n);
+  EXPECT_EQ(ncclFloat8e4m3, narrows_[0].type);
+  EXPECT_EQ(std::vector<void*>{scratch}, frees_);
+  EXPECT_EQ(9, fake.currentDevice);
+}
+
+// A message larger than the scratch runs in column chunks: chunk k covers elements [o, o+c) of every rank's slice.
+TEST_F(CollectivesFp8WidenMicrotest, LargeMessageRunsInColumnChunks) {
+  scratchMb_ = 1;
+  const size_t chunk = (size_t(1) << 20) / (sizeof(float) * (kNRanks + 1));
+  const size_t count = 2 * chunk + 5;
+  fp8Send_.assign(count * kNRanks, 0);
+  fp8Recv_.assign(count * kNRanks, 0);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(count, ncclSum));
+  ASSERT_EQ(1u, mallocs_.size());
+  EXPECT_EQ(chunk * (kNRanks + 1) * sizeof(float), mallocs_[0].second);
+  const std::vector<size_t> offsets{0, chunk, 2 * chunk};
+  const std::vector<size_t> sizes{chunk, chunk, 5};
+  ASSERT_EQ(3u, widens_.size());
+  ASSERT_EQ(3u, narrows_.size());
+  ASSERT_EQ(3u, fake.enqueued.size());
+  for (size_t k = 0; k < 3; k++) {
+    SCOPED_TRACE(k);
+    EXPECT_EQ(fp8Send_.data() + offsets[k], widens_[k].src);
+    EXPECT_EQ(count, widens_[k].rowStride);
+    EXPECT_EQ(sizes[k], widens_[k].chunk);
+    EXPECT_EQ(sizes[k], Info(k).count);
+    EXPECT_EQ(ncclSum, Info(k).op);
+    EXPECT_EQ(fp8Recv_.data() + offsets[k], narrows_[k].dst);
+    EXPECT_EQ(sizes[k], narrows_[k].n);
+  }
+  EXPECT_EQ(1u, frees_.size());
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, ScratchAllocationFailureIsReportedAndRestoresTheDevice) {
+  mallocResult_ = hipErrorOutOfMemory;
+  EXPECT_EQ(ncclUnhandledCudaError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_TRUE(frees_.empty());
+  EXPECT_EQ(9, fake.currentDevice);
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, StepFailureStopsTheRestAndFreesTheScratch) {
+  widenResult_ = ncclInternalError;
+  EXPECT_EQ(ncclInternalError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(1u, frees_.size());
+  EXPECT_EQ(9, fake.currentDevice);
+
+  widenResult_ = ncclSuccess;
+  frees_.clear();
+  fake.enqueueResults = {ncclRemoteError};
+  EXPECT_EQ(ncclRemoteError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(1u, frees_.size());
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, EmptyCallIsANoOp) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(0));
+  EXPECT_TRUE(mallocs_.empty());
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
 }
 
 // AlltoAllv: per-peer Send/Recv, or a size-metadata exchange that feeds the CE planners.

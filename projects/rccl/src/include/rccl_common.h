@@ -369,7 +369,6 @@ RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
 RCCL_PARAM_DECLARE(DdaEnable);
 RCCL_PARAM_DECLARE(Fp8RsWidenMinRanks);
-RCCL_PARAM_DECLARE(Fp8RsWidenScratchMb);
 // Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
 // wait/record; destroy/abort must device-sync before tearing down peer mappings.
 RCCL_PARAM_DECLARE(AddonDoneEventOrdering);

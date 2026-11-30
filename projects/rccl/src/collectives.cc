@@ -1262,6 +1262,9 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
 // Work is done in column chunks so the float scratch stays bounded: chunk k holds elements [o, o+c) of every
 // rank's slice, packed as [nRanks][c]. In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k
 // narrows into [o, o+c) of this rank's slice only after widening read it.
+// Float scratch per widened call, in MiB; larger messages run in column chunks.
+RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 256);
+
 static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recvbuff, size_t recvcount,
                                                 ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm,
                                                 cudaStream_t stream) {
@@ -1297,7 +1300,7 @@ static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recv
       if (ret != ncclSuccess) break;
       ret = rcclLaunchFp8Narrow((char*)recvbuff + o * eltBytes, floatRecv, c, datatype, stream);
     }
-    cudaFreeAsync(scratch, stream);
+    (void)cudaFreeAsync(scratch, stream);
   }
 restore:
   if (savedDev != comm->cudaDev) CUDACHECK(cudaSetDevice(savedDev));

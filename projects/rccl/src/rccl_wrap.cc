@@ -106,8 +106,6 @@ RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1);
 // fp8 Sum/Avg ReduceScatter at or above this many ranks is widened to float (0 disables). Below 3 ranks the
 // native ring does one fp8 add, so widening changes nothing.
 RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 3);
-// Float scratch per widened call, in MiB; larger messages run in column chunks.
-RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 256);
 RCCL_PARAM(DdaThreshold, "DDA_THRESHOLD", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL, "DDA_LL", 1);
 RCCL_PARAM(DdaLLThreshold, "DDA_LL_THRESHOLD", kDdaThresholdUnset);

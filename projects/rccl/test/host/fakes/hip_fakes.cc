@@ -74,6 +74,11 @@ using HipMallocFromPoolAsyncFn = hipError_t(void**, size_t, hipMemPool_t, hipStr
 static_assert(std::is_same_v<decltype(g_hipMallocFromPoolAsync), std::function<HipMallocFromPoolAsyncFn>> &&
                   sizeof(static_cast<HipMallocFromPoolAsyncFn*>(&hipMallocFromPoolAsync)) != 0,
               "signature drift: g_hipMallocFromPoolAsync no longer matches hipMallocFromPoolAsync");
+// hipMallocAsync has a template overload too.
+using HipMallocAsyncFn = hipError_t(void**, size_t, hipStream_t);
+static_assert(std::is_same_v<decltype(g_hipMallocAsync), std::function<HipMallocAsyncFn>> &&
+                  sizeof(static_cast<HipMallocAsyncFn*>(&hipMallocAsync)) != 0,
+              "signature drift: g_hipMallocAsync no longer matches hipMallocAsync");
 ASSERT_HOOK_MATCHES_PROD(g_hipFreeAsync,                  hipFreeAsync);
 ASSERT_HOOK_MATCHES_PROD(g_hipDeviceSynchronize,          hipDeviceSynchronize);
 ASSERT_HOOK_MATCHES_PROD(g_hipDeviceGetStreamPriorityRange, hipDeviceGetStreamPriorityRange);
@@ -472,6 +477,11 @@ static hipError_t DefaultHipMallocFromPoolAsync(void** ptr, size_t, hipMemPool_t
     if (ptr) *ptr = nullptr;
     return hipErrorInvalidValue;
 }
+static hipError_t DefaultHipMallocAsync(void** ptr, size_t, hipStream_t)
+{
+    if (ptr) *ptr = nullptr;
+    return hipErrorInvalidValue;
+}
 static hipError_t DefaultHipFreeAsync(void*, hipStream_t) { return hipErrorInvalidValue; }
 static hipError_t DefaultHipDeviceSynchronize(void) { return hipErrorInvalidValue; }
 static hipError_t DefaultHipDeviceGetStreamPriorityRange(int* least, int* greatest)
@@ -491,6 +501,7 @@ std::function<hipError_t(hipMemPool_t*, const hipMemPoolProps*)> g_hipMemPoolCre
 std::function<hipError_t(hipMemPool_t)> g_hipMemPoolDestroy = DefaultHipMemPoolDestroy;
 std::function<hipError_t(void**, size_t, hipMemPool_t, hipStream_t)> g_hipMallocFromPoolAsync =
     DefaultHipMallocFromPoolAsync;
+std::function<hipError_t(void**, size_t, hipStream_t)> g_hipMallocAsync = DefaultHipMallocAsync;
 std::function<hipError_t(void*, hipStream_t)> g_hipFreeAsync = DefaultHipFreeAsync;
 std::function<hipError_t(void)> g_hipDeviceSynchronize = DefaultHipDeviceSynchronize;
 std::function<hipError_t(int*, int*)> g_hipDeviceGetStreamPriorityRange = DefaultHipDeviceGetStreamPriorityRange;
@@ -793,6 +804,7 @@ void ResetHipFakes()
     g_hipMemPoolCreate              = DefaultHipMemPoolCreate;
     g_hipMemPoolDestroy             = DefaultHipMemPoolDestroy;
     g_hipMallocFromPoolAsync        = DefaultHipMallocFromPoolAsync;
+    g_hipMallocAsync                = DefaultHipMallocAsync;
     g_hipFreeAsync                  = DefaultHipFreeAsync;
     g_hipDeviceSynchronize          = DefaultHipDeviceSynchronize;
     g_hipDeviceGetStreamPriorityRange = DefaultHipDeviceGetStreamPriorityRange;
@@ -1195,6 +1207,7 @@ hipError_t hipMallocFromPoolAsync(void** ptr, size_t size, hipMemPool_t pool, hi
 {
     return g_hipMallocFromPoolAsync(ptr, size, pool, stream);
 }
+hipError_t hipMallocAsync(void** ptr, size_t size, hipStream_t stream) { return g_hipMallocAsync(ptr, size, stream); }
 hipError_t hipFreeAsync(void* ptr, hipStream_t stream) { return g_hipFreeAsync(ptr, stream); }
 hipError_t hipMemPoolSetAttribute(hipMemPool_t, hipMemPoolAttr, void*) { return g_hipMemPoolResult; }
 

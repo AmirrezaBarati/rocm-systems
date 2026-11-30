@@ -520,6 +520,25 @@ collected in the following table.
         | Default: ``16``
         | ``0``: No lower bound.
 
+    * - | ``RCCL_FP8_RS_WIDEN_MIN_RANKS``
+        | fp8 (``ncclFloat8e4m3``, ``ncclFloat8e5m2``) ``ncclReduceScatter`` with
+          ``ncclSum`` or ``ncclAvg`` on at least this many ranks runs in float: the
+          fp8 data is widened to float, reduced by a float ReduceScatter, and
+          rounded to fp8 once. This avoids the precision loss of rounding every
+          ring partial to fp8. It applies outside ``ncclGroupStart``/``ncclGroupEnd``
+          and when the symmetric kernel is not used. The float collective moves
+          4x the bytes of the fp8 ring.
+      - | ``3``: Widen at 3 or more ranks (default).
+        | ``N``: Widen at ``N`` or more ranks.
+        | ``0``: Disable; fp8 ReduceScatter uses the fp8 ring.
+
+    * - | ``RCCL_FP8_RS_WIDEN_SCRATCH_MB``
+        | Float scratch, in MiB, that one widened fp8 ReduceScatter (see
+          ``RCCL_FP8_RS_WIDEN_MIN_RANKS``) allocates on the user's stream. Larger
+          messages are processed in chunks that fit.
+      - | ``256``: 256 MiB (default).
+        | ``N``: ``N`` MiB (minimum 1).
+
     * - | ``NCCL_TREE_COMPACT``
         | Builds the inter-node trees with a half-interleave node remapping.
           Intended for jobs whose nodes are ordered by network domain. Both

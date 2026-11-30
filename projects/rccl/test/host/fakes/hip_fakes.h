@@ -215,6 +215,8 @@ extern std::function<hipError_t(hipMemPool_t* /*pool*/, const hipMemPoolProps* /
 extern std::function<hipError_t(hipMemPool_t /*pool*/)> g_hipMemPoolDestroy;
 extern std::function<hipError_t(void** /*ptr*/, size_t /*size*/, hipMemPool_t /*pool*/, hipStream_t /*stream*/)>
     g_hipMallocFromPoolAsync;
+// Defaults to hipErrorInvalidValue with *ptr = nullptr, as g_hipMallocFromPoolAsync.
+extern std::function<hipError_t(void** /*ptr*/, size_t /*size*/, hipStream_t /*stream*/)> g_hipMallocAsync;
 extern std::function<hipError_t(void* /*ptr*/, hipStream_t /*stream*/)> g_hipFreeAsync;
 extern std::function<hipError_t(void)> g_hipDeviceSynchronize;
 
