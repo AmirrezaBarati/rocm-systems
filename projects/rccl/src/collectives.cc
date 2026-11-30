@@ -1253,16 +1253,20 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
 ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
                                     ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
 
-// fp8 Sum/Avg ReduceScatter in float (AICOMRCCL-4020). The native ring rounds every partial to fp8, so the
-// result drifts from the true sum as the rank count grows, and fp8 avg prescales small inputs to zero. Here the
-// fp8 slices are widened to float, reduced by a float ReduceScatter (which picks its own algorithm, avg included),
-// and rounded to fp8 once. The wire carries float, so this moves 4x the bytes of the fp8 ring; set
-// RCCL_FP8_RS_WIDEN_MIN_RANKS=0 to keep the fp8 ring.
+// fp8 Sum/Avg ReduceScatter in float (AICOMRCCL-4020). The fp8 ring rounds every partial sum to fp8, so the result
+// drifts from the true sum as the rank count grows, and fp8 avg prescales small inputs to zero. Here the fp8 slices
+// are widened to float, reduced by a float ReduceScatter (which picks its own algorithm and handles avg), and rounded
+// to fp8 once. The wire carries float, 4x the bytes of the fp8 ring. rcclSelectReduceScatter only picks this where
+// the fp8 ring would otherwise run; RCCL_FP8_RS_WIDEN_MIN_RANKS=0 turns it off.
 //
-// Work is done in column chunks so the float scratch stays bounded: chunk k holds elements [o, o+c) of every
-// rank's slice, packed as [nRanks][c]. In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k
-// narrows into [o, o+c) of this rank's slice only after widening read it.
-// Float scratch per widened call, in MiB; larger messages run in column chunks.
+// Work runs in column chunks so the scratch stays bounded: chunk k holds elements [o, o+c) of every rank's slice,
+// packed as [nRanks][c]. In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k narrows into
+// [o, o+c) of this rank's slice only after widening has read it. The chunk size sets how many float collectives
+// run, so RCCL_FP8_RS_WIDEN_SCRATCH_MB must be the same on every rank.
+//
+// The scratch comes from comm->memPool when there is one. That pool never releases memory, so after the first call
+// the scratch is reused without a new device allocation. A failed allocation or launch returns an error to the
+// caller before the float collective, as any other local launch failure does; the communicator must then be aborted.
 RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 256);
 
 static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recvbuff, size_t recvcount,
@@ -1281,7 +1285,8 @@ static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recv
 
   float* scratch = nullptr;
   ncclResult_t ret = ncclSuccess;
-  cudaError_t err = cudaMallocAsync((void**)&scratch, chunk * perElem, stream);
+  cudaError_t err = comm->memPool ? cudaMallocAsync(&scratch, chunk * perElem, comm->memPool, stream) :
+                                    cudaMallocAsync((void**)&scratch, chunk * perElem, stream);
   if (err != cudaSuccess) {
     WARN("fp8 widened ReduceScatter: cannot allocate %zu bytes of scratch (%s); set RCCL_FP8_RS_WIDEN_MIN_RANKS=0 "
          "to use the fp8 ring",
@@ -1291,6 +1296,10 @@ static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recv
     goto restore;
   }
   {
+    // The outer fp8 call is what the replayer records; the inner float calls point at this scratch.
+    Recorder& recorder = Recorder::instance();
+    const bool wasSkipped = recorder.isSkipped();
+    recorder.skip(true);
     float* floatSend = scratch;
     float* floatRecv = scratch + chunk * nRanks;
     for (size_t o = 0; o < recvcount && ret == ncclSuccess; o += chunk) {
@@ -1301,7 +1310,8 @@ static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recv
       if (ret != ncclSuccess) break;
       ret = rcclLaunchFp8Narrow((char*)recvbuff + o * eltBytes, floatRecv, c, datatype, stream);
     }
-    (void)cudaFreeAsync(scratch, stream);
+    recorder.skip(wasSkipped);
+    CUDACHECKIGNORE(cudaFreeAsync(scratch, stream));
   }
 restore:
   if (savedDev != comm->cudaDev) CUDACHECK(cudaSetDevice(savedDev));

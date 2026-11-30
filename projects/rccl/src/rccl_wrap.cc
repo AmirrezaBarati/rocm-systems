@@ -103,9 +103,6 @@ RCCL_PARAM(SymKMinBytes,     "SYM_K_MIN_BYTES",      -1);
 // through rcclDda{LL,LL128,Vmm}Threshold(), which resolve unset against this
 // comm's arch table and yield 0 (no DDA) for arches that have none.
 RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1);
-// fp8 Sum/Avg ReduceScatter at or above this many ranks is widened to float (0 disables). Below 3 ranks the
-// native ring does one fp8 add, so widening changes nothing.
-RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 3);
 RCCL_PARAM(DdaThreshold, "DDA_THRESHOLD", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL, "DDA_LL", 1);
 RCCL_PARAM(DdaLLThreshold, "DDA_LL_THRESHOLD", kDdaThresholdUnset);
@@ -2688,6 +2685,11 @@ ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataTy
   return ncclSuccess;
 }
 
+// fp8 Sum/Avg ReduceScatter that would run on the fp8 ring is widened to float at or above this many ranks (0
+// disables); see rcclFp8WidenedReduceScatter in collectives.cc. Below 3 ranks the ring does one fp8 add, so widening
+// changes nothing. Must be the same on every rank.
+RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 3);
+
 // See the header comment. Consolidates the backend picking formerly inlined in
 // ncclReduceScatter_impl(); the outcome for any given operands is identical.
 ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
@@ -2701,12 +2703,13 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
   const size_t typeSize = ncclTypeSize(datatype);
   const size_t totalBytes = (size_t)comm->nRanks * recvcount * typeSize;
 
-  // fp8 partials rounded to fp8 at every ring hop drift with the rank count, and fp8 avg prescales to zero
-  // (AICOMRCCL-4020). Run those in float instead. The symmetric kernel already accumulates in float, so it
-  // keeps priority. Outside a group only: the widen/narrow kernels must bracket the float collective.
+  // fp8 widening (rcclFp8WidenedReduceScatter) replaces only the ring fallback below. Outside a group only, since
+  // the widen/narrow kernels must bracket the float collective; blocking comms only, since a non-blocking comm can
+  // defer the float collective past the scratch's free.
   const bool fp8Widen = (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
-                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && recvcount != 0 &&
-                        rcclParamFp8RsWidenMinRanks() > 0 && comm->nRanks >= rcclParamFp8RsWidenMinRanks();
+                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && comm->config.blocking &&
+                        recvcount != 0 && rcclParamFp8RsWidenMinRanks() > 0 &&
+                        comm->nRanks >= rcclParamFp8RsWidenMinRanks();
 
   if (!rcclNcclAlgoEnvIsSet()) {
     // (1) Symmetric eligibility (sum/avg). Reported last but gates DDA / hierarchical / Direct here.
@@ -2735,10 +2738,6 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       INFO(NCCL_TUNING, "RS symk disqualified: totalBytes=%zu < rsSymMinR2=%zu", totalBytes, rsSymMinR2);
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "RS symk disqualified: totalBytes=%zu > rsSymMaxR2=%zu", totalBytes, rsSymMaxR2);
-    if (fp8Widen && !symEligible) {
-      decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
-      return rcclSelectDone("RS", query, decision);
-    }
 
     // CE ReduceScatter shares the AllReduce graph latch. Live dispatch ticks the
     // latch in ncclReduceScatter_impl before this call. The query path cannot
@@ -2863,7 +2862,7 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
     }
   }
 
-  // NCCL_ALGO set, or the symmetric query declined: the float collective honors NCCL_ALGO itself.
+  // Every other backend declined, so this would run the fp8 ring (or PAT). The float collective honors NCCL_ALGO.
   if (fp8Widen) {
     decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
     return rcclSelectDone("RS", query, decision);

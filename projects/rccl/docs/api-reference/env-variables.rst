@@ -522,20 +522,24 @@ collected in the following table.
 
     * - | ``RCCL_FP8_RS_WIDEN_MIN_RANKS``
         | fp8 (``ncclFloat8e4m3``, ``ncclFloat8e5m2``) ``ncclReduceScatter`` with
-          ``ncclSum`` or ``ncclAvg`` on at least this many ranks runs in float: the
-          fp8 data is widened to float, reduced by a float ReduceScatter, and
-          rounded to fp8 once. This avoids the precision loss of rounding every
-          ring partial to fp8. It applies outside ``ncclGroupStart``/``ncclGroupEnd``
-          and when the symmetric kernel is not used. The float collective moves
-          4x the bytes of the fp8 ring.
+          ``ncclSum`` or ``ncclAvg`` that would run on the fp8 ring runs in float
+          instead when the communicator has at least this many ranks: the fp8 data
+          is widened to float, reduced by a float ReduceScatter, and rounded to fp8
+          once. This avoids the precision loss of rounding every ring partial to
+          fp8. It applies only outside ``ncclGroupStart``/``ncclGroupEnd``, on
+          blocking communicators, and when no other backend (symmetric kernel,
+          DDA, Copy Engine, Direct, hierarchical) is selected. The float collective
+          moves 4x the bytes of the fp8 ring. Must be the same on every rank.
       - | ``3``: Widen at 3 or more ranks (default).
         | ``N``: Widen at ``N`` or more ranks.
         | ``0``: Disable; fp8 ReduceScatter uses the fp8 ring.
 
     * - | ``RCCL_FP8_RS_WIDEN_SCRATCH_MB``
-        | Float scratch, in MiB, that one widened fp8 ReduceScatter (see
-          ``RCCL_FP8_RS_WIDEN_MIN_RANKS``) allocates on the user's stream. Larger
-          messages are processed in chunks that fit.
+        | Float scratch, in MiB, for one widened fp8 ReduceScatter (see
+          ``RCCL_FP8_RS_WIDEN_MIN_RANKS``). Larger messages run as several float
+          ReduceScatters on chunks that fit, so this value must be the same on
+          every rank. The scratch comes from the communicator's memory pool, which
+          keeps it reserved after the first call.
       - | ``256``: 256 MiB (default).
         | ``N``: ``N`` MiB (minimum 1).
 

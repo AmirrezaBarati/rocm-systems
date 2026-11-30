@@ -167,6 +167,7 @@ protected:
     std::unique_ptr<MPIHelpers::MpiEnvGuard>             debugGuard_;
     std::unique_ptr<MPIHelpers::MpiEnvGuard>             debugSubsysGuard_;
     std::unique_ptr<MPIHelpers::MpiEnvGuard>             maxBlocksGuard_;
+    std::unique_ptr<MPIHelpers::MpiEnvGuard>             fp8WidenGuard_;
     std::unique_ptr<MPIHelpers::TestLogAssertionContext> logCtx_;
     int                                                  rank_{};
     int                                                  nRanks_{};
@@ -185,6 +186,8 @@ protected:
         debugGuard_ = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_DEBUG", "INFO");
         debugSubsysGuard_ =
             std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_DEBUG_SUBSYS", "INIT,COLL");
+        // An fp8 shard the LL128 tier declines must fail the kernel checks, not pass through widening to float.
+        fp8WidenGuard_ = std::make_unique<MPIHelpers::MpiEnvGuard>("RCCL_FP8_RS_WIDEN_MIN_RANKS", "0");
         if(const char* value = maxBlocksOverride())
             maxBlocksGuard_ =
                 std::make_unique<MPIHelpers::MpiEnvGuard>("RCCL_DDA_FABRIC_MAXBLOCKS", value);

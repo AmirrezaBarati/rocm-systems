@@ -2273,6 +2273,29 @@ TEST_F(CollectivesFp8WidenMicrotest, WidensReducesInFloatAndNarrowsOnce) {
   EXPECT_EQ(ncclFloat8e4m3, narrows_[0].type);
   EXPECT_EQ(std::vector<void*>{scratch}, frees_);
   EXPECT_EQ(9, fake.currentDevice);
+  // The replayer records the outer fp8 call only; the inner float calls point at the scratch.
+  EXPECT_EQ((std::vector<bool>{true, false}), g_recorderSkips);
+}
+
+// With a communicator memory pool the scratch comes from it; the pool never releases, so later calls reuse it.
+TEST_F(CollectivesFp8WidenMicrotest, ScratchComesFromTheCommPoolWhenThereIsOne) {
+  comm_->memPool = reinterpret_cast<hipMemPool_t>(0x77);
+  std::vector<hipMemPool_t> pools;
+  ScopedHook<hipError_t(void**, size_t, hipMemPool_t, hipStream_t)> poolMalloc{
+      g_hipMallocFromPoolAsync, [&](void** ptr, size_t size, hipMemPool_t pool, hipStream_t st) {
+        EXPECT_EQ(stream_, st);
+        pools.push_back(pool);
+        *ptr = std::malloc(size);
+        allocs_.push_back(*ptr);
+        return hipSuccess;
+      }};
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount));
+  EXPECT_EQ(std::vector<hipMemPool_t>{comm_->memPool}, pools);
+  EXPECT_TRUE(mallocs_.empty());  // not the device's default pool
+  ASSERT_EQ(1u, fake.enqueued.size());
+  EXPECT_EQ(allocs_.back(), Info(0).sendbuff);
+  EXPECT_EQ(1u, frees_.size());
+  comm_->memPool = nullptr;
 }
 
 // A message larger than the scratch runs in column chunks: chunk k covers elements [o, o+c) of every rank's slice.
