@@ -1250,6 +1250,60 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
   return ncclSuccess;
 }
 
+ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
+                                    ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
+
+// fp8 Sum/Avg ReduceScatter in float (AICOMRCCL-4020). The native ring rounds every partial to fp8, so the
+// result drifts from the true sum as the rank count grows, and fp8 avg prescales small inputs to zero. Here the
+// fp8 slices are widened to float, reduced by a float ReduceScatter (which picks its own algorithm, avg included),
+// and rounded to fp8 once. The wire carries float, so this moves 4x the bytes of the fp8 ring; set
+// RCCL_FP8_RS_WIDEN_MIN_RANKS=0 to keep the fp8 ring.
+//
+// Work is done in column chunks so the float scratch stays bounded: chunk k holds elements [o, o+c) of every
+// rank's slice, packed as [nRanks][c]. In-place (recvbuff = sendbuff + rank*recvcount) is safe because chunk k
+// narrows into [o, o+c) of this rank's slice only after widening read it.
+static ncclResult_t rcclFp8WidenedReduceScatter(const void* sendbuff, void* recvbuff, size_t recvcount,
+                                                ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm,
+                                                cudaStream_t stream) {
+  if (recvcount == 0) return ncclSuccess;
+  const size_t nRanks = (size_t)comm->nRanks;
+  const size_t eltBytes = ncclTypeSize(datatype);
+  const size_t perElem = sizeof(float) * (nRanks + 1);
+  const size_t scratchBytes = (size_t)std::max<int64_t>(rcclParamFp8RsWidenScratchMb(), 1) << 20;
+  const size_t chunk = std::min(recvcount, std::max<size_t>(scratchBytes / perElem, 1));
+
+  int savedDev = -1;
+  CUDACHECK(cudaGetDevice(&savedDev));
+  if (savedDev != comm->cudaDev) CUDACHECK(cudaSetDevice(comm->cudaDev));
+
+  float* scratch = nullptr;
+  ncclResult_t ret = ncclSuccess;
+  cudaError_t err = cudaMallocAsync((void**)&scratch, chunk * perElem, stream);
+  if (err != cudaSuccess) {
+    WARN("fp8 widened ReduceScatter: cannot allocate %zu bytes of scratch (%s); set RCCL_FP8_RS_WIDEN_MIN_RANKS=0 "
+         "to use the fp8 ring", chunk * perElem, cudaGetErrorString(err));
+    (void)cudaGetLastError();
+    ret = ncclUnhandledCudaError;
+    goto restore;
+  }
+  {
+    float* floatSend = scratch;
+    float* floatRecv = scratch + chunk * nRanks;
+    for (size_t o = 0; o < recvcount && ret == ncclSuccess; o += chunk) {
+      const size_t c = std::min(chunk, recvcount - o);
+      ret = rcclLaunchFp8Widen(floatSend, (const char*)sendbuff + o * eltBytes, recvcount, nRanks, c, datatype, stream);
+      if (ret != ncclSuccess) break;
+      ret = ncclReduceScatter_impl(floatSend, floatRecv, c, ncclFloat32, op, comm, stream);
+      if (ret != ncclSuccess) break;
+      ret = rcclLaunchFp8Narrow((char*)recvbuff + o * eltBytes, floatRecv, c, datatype, stream);
+    }
+    cudaFreeAsync(scratch, stream);
+  }
+restore:
+  if (savedDev != comm->cudaDev) CUDACHECK(cudaSetDevice(savedDev));
+  return ret;
+}
+
 NCCL_API(ncclResult_t, ncclReduceScatter, const void* sendbuff, void* recvbuff, size_t recvcount,
          ncclDataType_t datatype, ncclRedOp_t op, ncclComm* comm, cudaStream_t stream);
 ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype,
@@ -1366,6 +1420,11 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     return rcclAddonLaunch(info, [&] {
       return ncclHierarchicalReduceScatter_Impl(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
+  case RCCL_FP8_WIDEN_REDUCESCATTER:
+    INFO(NCCL_COLL, "ReduceScatter: fp8 widened to float: recvcount=%zu datatype=%d op=%d nRanks=%d", recvcount,
+         (int)datatype, (int)op, comm->nRanks);
+    // The float sub-collectives log and count themselves.
+    return rcclFp8WidenedReduceScatter(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
   case RCCL_DIRECT_REDUCESCATTER:
     INFO(NCCL_TUNING,
          "RCCL DIRECT REDUCE-SCATTER recvcount=%zu msgSize=%zu rank=%d nRanks=%d nNodes=%d comm=%p stream=%p "

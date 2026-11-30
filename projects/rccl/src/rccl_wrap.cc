@@ -103,6 +103,11 @@ RCCL_PARAM(SymKMinBytes,     "SYM_K_MIN_BYTES",      -1);
 // through rcclDda{LL,LL128,Vmm}Threshold(), which resolve unset against this
 // comm's arch table and yield 0 (no DDA) for arches that have none.
 RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1);
+// fp8 Sum/Avg ReduceScatter at or above this many ranks is widened to float (0 disables). Below 3 ranks the
+// native ring does one fp8 add, so widening changes nothing.
+RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 3);
+// Float scratch per widened call, in MiB; larger messages run in column chunks.
+RCCL_PARAM(Fp8RsWidenScratchMb, "FP8_RS_WIDEN_SCRATCH_MB", 256);
 RCCL_PARAM(DdaThreshold, "DDA_THRESHOLD", kDdaThresholdUnset);
 RCCL_PARAM(DdaLL, "DDA_LL", 1);
 RCCL_PARAM(DdaLLThreshold, "DDA_LL_THRESHOLD", kDdaThresholdUnset);
@@ -1045,6 +1050,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
       break;
     case rcclAddonAlgos_t::RCCL_AG_GIN_SDMA:
       *algoName = "AG-GIN";
+      break;
+    case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
+      *algoName = "Fp8Wide";
       break;
     default:
       WARN("Invalid algorithm value: %d", algo);
@@ -2695,6 +2703,13 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
   const size_t typeSize = ncclTypeSize(datatype);
   const size_t totalBytes = (size_t)comm->nRanks * recvcount * typeSize;
 
+  // fp8 partials rounded to fp8 at every ring hop drift with the rank count, and fp8 avg prescales to zero
+  // (AICOMRCCL-4020). Run those in float instead. The symmetric kernel already accumulates in float, so it
+  // keeps priority. Outside a group only: the widen/narrow kernels must bracket the float collective.
+  const bool fp8Widen = (datatype == ncclFloat8e4m3 || datatype == ncclFloat8e5m2) &&
+                        (op == ncclSum || op == ncclAvg) && ncclGroupDepth == 0 && recvcount != 0 &&
+                        rcclParamFp8RsWidenMinRanks() > 0 && comm->nRanks >= rcclParamFp8RsWidenMinRanks();
+
   if (!rcclNcclAlgoEnvIsSet()) {
     // (1) Symmetric eligibility (sum/avg). Reported last but gates DDA / hierarchical / Direct here.
     // symMinR2: below this threshold DDA beats symk for R2 buffers -- suppress symk so DDA wins.
@@ -2722,6 +2737,10 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       INFO(NCCL_TUNING, "RS symk disqualified: totalBytes=%zu < rsSymMinR2=%zu", totalBytes, rsSymMinR2);
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "RS symk disqualified: totalBytes=%zu > rsSymMaxR2=%zu", totalBytes, rsSymMaxR2);
+    if (fp8Widen && !symEligible) {
+      decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
+      return rcclSelectDone("RS", query, decision);
+    }
 
     // CE ReduceScatter shares the AllReduce graph latch. Live dispatch ticks the
     // latch in ncclReduceScatter_impl before this call. The query path cannot
@@ -2844,6 +2863,12 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
       }
       // symk query failed — fall through to next candidate
     }
+  }
+
+  // NCCL_ALGO set, or the symmetric query declined: the float collective honors NCCL_ALGO itself.
+  if (fp8Widen) {
+    decision->algo = RCCL_FP8_WIDEN_REDUCESCATTER;
+    return rcclSelectDone("RS", query, decision);
   }
 
   // (6) Standard ring/pat kernel. Only the query needs algo/proto/channels filled;

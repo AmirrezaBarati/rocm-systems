@@ -98,6 +98,7 @@ typedef enum {
   // resolves to a Tensor Data Mover kernel. Live dispatch always tags RCCL_SYMMETRIC.
   RCCL_SYMMETRIC_TDM,
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
+  RCCL_FP8_WIDEN_REDUCESCATTER, // fp8 ReduceScatter run in float (widen, float RS, narrow once)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
 
@@ -367,6 +368,8 @@ RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
 RCCL_PARAM_DECLARE(DdaEnable);
+RCCL_PARAM_DECLARE(Fp8RsWidenMinRanks);
+RCCL_PARAM_DECLARE(Fp8RsWidenScratchMb);
 // Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
 // wait/record; destroy/abort must device-sync before tearing down peer mappings.
 RCCL_PARAM_DECLARE(AddonDoneEventOrdering);
