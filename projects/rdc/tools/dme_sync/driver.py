@@ -411,6 +411,8 @@ def run(
         problems = sandbox.self_test(proxy_pid, layout.token, layout.proxy, layout.run)
     finally:
         write_token(layout, "")
+    print("SELFTEST " + (" | ".join(problems) if problems else "clean"), flush=True)
+    problems = problems + ["self-test only: stopped by design"]
     if problems:
         summary.update(outcome="sandbox_error", notes=[c.sanitize(p, 120) for p in problems[:8]])
         return summary
