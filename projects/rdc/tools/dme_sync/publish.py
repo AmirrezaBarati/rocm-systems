@@ -217,10 +217,15 @@ def _table(summary: dict) -> list[str]:
                 c.sanitize(d.get("rdc_field"), 80) or "-",
                 c.sanitize(f"{src.get('kind') or '-'}: {src.get('api_or_counter') or '-'}", 100),
                 c.sanitize(f"{units.get('dme') or '-'} / {units.get('rdc') or '-'}", 70),
-                c.sanitize(d.get("evidence"), 200) or "-",
+                "below" if d.get("evidence") else "-",
             )
         )
-    return rows
+    evidence = [
+        f"- **{c.sanitize(d.get('dme'), 100)}**: {c.sanitize(d.get('evidence'), 1000)}"
+        for d in summary.get("decisions") or []
+        if d.get("evidence")
+    ]
+    return rows + (["", "Evidence:", "", *evidence] if evidence else [])
 
 
 def _gates(summary: dict) -> list[str]:
@@ -272,12 +277,18 @@ def pr_body(
         if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") == "profiler"
     ]
     needs = summary.get("needs_validation") or []
+    shared = summary.get("shared_counters") or {}
     if profiler:
         lines += ["", "## Needs hardware validation", ""]
-        lines += [
-            f"- {c.sanitize(n, 80)}: profiler field, no CI test; check it on hardware"
-            for n in profiler
-        ]
+        for n in profiler:
+            line = f"- {c.sanitize(n, 80)}: profiler field, no CI test; check it on hardware"
+            counter, others = (shared.get(n) or ["", []])[:2]
+            if counter and isinstance(others, list):
+                line += (
+                    f", watched alone and together with {c.sanitize(', '.join(map(str, others)), 200)}"
+                    f" (they read the same counter {c.sanitize(counter, 60)})"
+                )
+            lines.append(line)
     if needs:
         lines += ["", "## Needs validation", ""]
         lines += [
@@ -307,8 +318,9 @@ def pr_body(
     if any("knob check" in n for n in summary.get("notes") or []):
         lines += [
             "",
-            "The target lacked the with_fake knob check: look for RDC_FAKE_LOG or RDC_FAKE_ARM in the "
-            "tests.",
+            "This run was held because the target's tests/unit/test_field_values.cc lacks the "
+            "with_fake knob check (RDC_FAKE_LOG, RDC_FAKE_ARM) that the tooling PR adds; a person read "
+            "the patch before it was published.",
         ]
     other = plan_data.get("other_drift") or []
     deferred = plan_data.get("deferred") or []

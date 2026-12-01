@@ -19,9 +19,14 @@ metrics need a decision in this run:
 For each one, find out what DME reports (search `{{DME_DIR}}` for the name: the proto field, the
 exporter code that fills it, and the amd-smi call or profiler counter behind it), then decide:
 
-- `map`: an existing RDC field reports the same thing, in the same unit and scope. Name it. If the
-  scope differs (for example RDC reads XCC 0 only and DME reports each XCC), say so in the row's
-  `note`.
+- `map`: an existing RDC field reports the same thing, in the same unit and scope, from the same
+  source (the same amd-smi call and struct member, or the same counter). Name it. Say in the row's
+  `note` every difference that remains: scope (RDC reads XCC 0 only and DME reports each XCC; a
+  node gauge against a per-GPU field; the latest record against all), type (a string against a
+  number), and for a raw profiler counter the window (RDC samples each counter for
+  `collection_duration_us_k`, 100 ms, in `RdcRocpBase.h`; DME for its configurable
+  `SamplingInterval`), so a reader compares rates, not totals. An RDC field that reads another
+  call or member is not a match.
 - `implement`: no RDC field reports it, but an amd-smi `amdsmi_get_*` API or an existing rocprofiler
   counter provides it. Add the field (below). Do this even when it is more than a thin wrapper.
 - `missing`: nothing RDC can call provides it, or it needs a change outside the files above (a new
@@ -59,7 +64,10 @@ Rules:
 - `RdcMetricFetcherImpl.cc`: read it like the reference does, with the same not-supported handling.
   A small `static` helper function is fine; keep constants inside functions (`static constexpr`,
   or `static const` holding literals only). Leave code under `#ifdef ENABLE_ESMI_LIB` alone. Call
-  only `amdsmi_get_*` APIs that amdsmi.h declares.
+  only `amdsmi_get_*` APIs that amdsmi.h declares. Do not add the field to `rdc_bulk_fields`: the
+  per-field fetch serves it.
+- `rdc_field.data`: put the row right after the row of the enumerator before yours, with a label and
+  a description (with the unit) written like the neighbors'.
 - `rdc_bootstrap.py`: add `RDC_FI_NAME = <value>` to `class rdc_field_t` (the value is the previous
   enumerator's + 1), and an `_rdc_metric_type_lookup` entry only if the reference has one.
 - Never add an `#include` or any other preprocessor line. No `::` inside string literals, no casts to
@@ -104,6 +112,9 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   `fake_amdsmi.cc`), the same TEST must also prove the API: run it again with
   `with_fake({{"RDC_FAKE_FAIL", "<the amdsmi_get_* API>"}}, ...)` and expect the read to fail.
 - A counter that grows with time: assert status OK and a plausible range, no exact value, no sleep.
+- Assert something only your field produces. If the fake gives your struct member the same value
+  as other members (several accumulators follow `counter_ms()`), give the member its own
+  `FAKE_VALUE` row and assert that.
 - Each new TEST must read your new field by name (`fetch_smi_field(0, RDC_FI_..., &value)`) and
   must pass on its own; put a failure check in the same TEST, because a TEST that also passes
   without your change is rejected.

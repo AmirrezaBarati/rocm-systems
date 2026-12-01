@@ -125,6 +125,28 @@ def test_pr_body_has_the_marker_checklist_and_no_raw_agent_text():
     assert c.secret_hits(body, allow=(SHA,)) == 0
 
 
+def test_pr_body_shows_the_full_evidence_and_shared_counters():
+    long = "DME gpuagent_gpu_metrics.go:2898 sets it " + "x" * 400 + " end"
+    prof = dict(
+        IMPLEMENT,
+        dme="GPU_PROF_FETCH_SIZE",
+        rdc_field="RDC_FI_PROF_FETCH_SIZE",
+        source={"kind": "profiler", "api_or_counter": "FETCH_SIZE"},
+        evidence=long,
+    )
+    summary = summary_for(
+        [prof],
+        shared_counters={"RDC_FI_PROF_FETCH_SIZE": ["FETCH_SIZE", ["RDC_FI_PROF_EVAL_MEM_R_BW"]]},
+    )
+    plan_data = {"handled": ["GPU_PROF_FETCH_SIZE"], "base_ref": "develop", "base_sha": SHA}
+    body = publish.pr_body(summary, plan_data, "https://github.com/x/actions/runs/1", None, "")
+    assert "x" * 400 + " end" in body
+    assert (
+        "watched alone and together with RDC_FI_PROF_EVAL_MEM_R_BW "
+        "(they read the same counter FETCH_SIZE)"
+    ) in body
+
+
 def test_held_issue_tells_how_to_publish():
     plan_data = {
         "handled": ["GPU_A"],

@@ -511,6 +511,15 @@ BAD = [
     ),
     ("bootstrap coding line", "energy", BINDING, "append", None, "# coding: latin-1\n", "G1b"),
     (
+        "a new field added to the bulk set",
+        "energy",
+        FETCHER,
+        "after",
+        "      RDC_FI_GPU_TEMP,     // temperature_edge\n",
+        "      RDC_FI_GPU_ENERGY,   // energy\n",
+        "G1b",
+    ),
+    (
         "a static const set from a call",
         "energy",
         FETCHER,
@@ -720,6 +729,7 @@ EXPECT = {
     "g_cfg swapped": "no swap/exchange",
     "g_cfg passed to a call": "g_cfg may only be read",
     "static only in a default argument": "must be static, inline",
+    "a new field added to the bulk set": "stays out of rdc_bulk_fields",
     "a static const set from a call": "may hold only literals or a braced list",
     "a static const pointer that can be repointed": "pointer must itself be const",
     "an edit under ENABLE_ESMI_LIB": "not built by the gates",

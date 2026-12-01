@@ -342,7 +342,7 @@ def clean_decisions(summary: dict | None) -> list[dict]:
                     "dme": c.sanitize(units.get("dme"), 30),
                     "rdc": c.sanitize(units.get("rdc"), 30),
                 },
-                "evidence": c.sanitize(d.get("evidence")),
+                "evidence": c.sanitize(d.get("evidence"), 1000),
                 "test": pick(d.get("test"), r"[A-Za-z0-9_]{1,80}"),
             }
         )
@@ -528,6 +528,7 @@ def run(
         gate_runner.deadline = None
         summary.setdefault("gate_seconds", []).append(round(time.monotonic() - started))
         summary["needs_validation"] = sorted(set(ctx.results.get("needs_validation", [])))
+        summary["shared_counters"] = ctx.results.get("shared_counters", {})
         failed = [name for name, res in results.items() if not res["ok"]]
         log["result"] = "gates failed: " + ", ".join(failed) if failed else "gates passed"
         log["errors"] = [

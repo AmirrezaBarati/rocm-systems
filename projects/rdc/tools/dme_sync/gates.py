@@ -1059,7 +1059,25 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
         if why:
             errs.append(f"{tokens[k].line}: {why}")
     errs += state_errors(tokens, ks)
+    bulk = _braced_lines(tokens, "rdc_bulk_fields")
+    errs += [
+        f"{ln}: a new field stays out of rdc_bulk_fields; the per-field fetch serves it"
+        for ln in sorted(lines & bulk)
+    ]
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
+
+
+def _braced_lines(tokens: list[cxx.Token], name: str) -> set[int]:
+    """Lines of the brace initializer of the variable `name` (`name = { ... }`)."""
+    sig = [t for t in tokens if t.kind not in ("comment", "pp")]
+    for i in range(len(sig) - 2):
+        if sig[i].text == name and sig[i + 1].text == "=" and sig[i + 2].text == "{":
+            depth = 0
+            for t in sig[i + 2 :]:
+                depth += {"{": 1, "}": -1}.get(t.text, 0)
+                if depth == 0:
+                    return set(range(sig[i + 2].line, t.line + 1))
+    return set()
 
 
 def state_errors(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
@@ -1463,6 +1481,11 @@ def g5_fields(ctx: Ctx) -> Result:
                 r.errors.append(
                     f"{name}: counter {in_rocp.group(1)} is not in the base map; such fields stay missing"
                 )
+            else:
+                counter = in_rocp.group(1)
+                others = re.findall(rf"\{{\s*(RDC_FI_PROF_\w+)\s*,\s*\"{counter}\"", rocp_base)
+                if others:
+                    ctx.results.setdefault("shared_counters", {})[name] = [counter, others]
         else:
             if name not in smilib:
                 r.errors.append(
