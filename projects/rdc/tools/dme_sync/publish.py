@@ -117,7 +117,7 @@ def prepare(
     target: Path, work: Path, summary: dict, patch: bytes, base_sha: str, handled: list[str]
 ) -> list[str]:
     """Re-gates the patch on the target checkout (at base_sha) and commits it. Returns its files."""
-    if not c.SHA40_RE.match(base_sha) or git(target, "rev-parse", "HEAD").strip() != base_sha:
+    if not c.SHA40_RE.fullmatch(base_sha) or git(target, "rev-parse", "HEAD").strip() != base_sha:
         raise c.StepError("the target checkout is not at base_sha")
     if len(patch) > c.MAX_FILE_BYTES:
         raise c.StepError("patch too large")
@@ -141,7 +141,6 @@ def prepare(
         base=base,
         head=head,
         handled=handled,
-        explicit=True,
         summary={"metrics": summary.get("decisions") or [], "notes": ""},
     )
     results = gates.validate(ctx, only=gates.STATIC)

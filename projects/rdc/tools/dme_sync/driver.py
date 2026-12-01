@@ -310,8 +310,8 @@ def make_prompt(layout: Layout, metrics: list[str]) -> str:
 def unified_patch(base: Path, head: Path) -> str:
     out = []
     for rel in c.ALLOWED:
-        a = (base / rel).read_text().splitlines(keepends=True)
-        b = (head / rel).read_text().splitlines(keepends=True)
+        a = (base / rel).read_text(encoding="utf-8").splitlines(keepends=True)
+        b = (head / rel).read_text(encoding="utf-8").splitlines(keepends=True)
         if a == b:
             continue
         out.append(f"diff --git a/{rel} b/{rel}\n")
@@ -490,7 +490,7 @@ def run(
         )
         summary.setdefault("round_log", []).append(log)
         try:
-            changed = sandbox.copy_back(layout.tree, layout.canon)
+            sandbox.copy_back(layout.tree, layout.canon)
         except c.StepError as e:
             results = {"G1": {"ok": False, "errors": [str(e)], "notes": []}}
             log["result"] = "copy-back refused: " + c.sanitize(e, 120)
@@ -504,8 +504,11 @@ def run(
             if res.get("timed_out"):
                 state.notes.append(f"round {k} timed out")
             continue
+        # Every file the agent changed in any round: an earlier round's edit is formatted
+        # even when this round left the file alone.
+        changed = sandbox.changed_from(layout.base, layout.canon)
         if changed:
-            formatted = gate_runner.format_files(changed, layout.fmt / "bin", layout.tools / c.RDC)
+            formatted = gate_runner.format_files(changed, layout.fmt / "bin", layout.base / c.RDC)
             if isinstance(formatted, str):
                 results = {"format": {"ok": False, "errors": [formatted], "notes": []}}
                 log["result"] = "format: " + c.sanitize(formatted, 120)
@@ -516,10 +519,8 @@ def run(
             base=layout.base,
             head=layout.canon,
             handled=metrics,
-            explicit=True,
             summary=agent_json,
             dme=layout.dme,
-            sync_check=layout.sync_check,
             runner=gate_runner,
         )
         started = time.monotonic()

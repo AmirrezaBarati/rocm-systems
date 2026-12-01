@@ -426,3 +426,66 @@ def test_source_run_takes_the_newest_attempt_and_checks_its_summary(fake_gh, mon
     assert "another base" in plan.source_run(REPO, "9", sha16, inputs, tmp_path)["why"]
     respond(dict(good, outcome="gates_failed"))
     assert not plan.source_run(REPO, "9", sha16, inputs, tmp_path)["ok"]
+
+
+def test_prepare_regates_a_patch_that_breaks_a_content_rule(target, tmp_path):
+    case, root, sha, patch, summ = target
+    evil = patch.replace(
+        b"+    EXPECT_GE(value.value.l_int, 0);\n",
+        b'+    EXPECT_GE(value.value.l_int, 0);\n+    (void)getenv("HOME");\n',
+    )
+    assert evil != patch
+    hunk = evil.decode()
+    # keep the hunk header line counts right for git apply
+    import re as _re
+
+    hunk = _re.sub(
+        r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@(?=[^@]*getenv)",
+        lambda m: f"@@ -{m[1]},{m[2]} +{m[3]},{int(m[4]) + 1} @@",
+        hunk,
+        count=1,
+    )
+    with pytest.raises(c.StepError, match="static re-gate failed"):
+        publish.prepare(root, tmp_path / "w", summ, hunk.encode(), sha, [case.field["dme"]])
+
+
+def test_read_artifact_refuses_paths_and_big_members():
+    import io
+    import zipfile
+
+    def zipped(name, data=b"x"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(name, data)
+        return buf.getvalue()
+
+    assert plan.read_artifact(zipped("summary.json")) == {"summary.json": b"x"}
+    for bad in ("../x", "a/b", ".hidden"):
+        with pytest.raises(c.StepError):
+            plan.read_artifact(zipped(bad))
+    with pytest.raises(c.StepError):
+        plan.read_artifact(zipped("big", b"x" * (plan.MAX_ARTIFACT_BYTES + 1)))
+
+
+def test_assert_pr_checks_base_head_repo_and_sha(fake_gh):
+    set_responses, _ = fake_gh
+    good = {
+        "base": {"ref": "develop"},
+        "draft": True,
+        "head": {"repo": {"full_name": REPO}, "ref": "automation/rdc-dme-sync-1-1", "sha": SHA},
+        "user": {"login": plan.BOT},
+    }
+    bad = dict(
+        good,
+        base={"ref": "main"},
+        head={"repo": {"full_name": "fork/rocm-systems"}, "ref": "x", "sha": "0" * 40},
+    )
+    set_responses(
+        {
+            f"repos/{REPO}/pulls/5/files": {"body": [{"filename": "a"}]},
+            f"repos/{REPO}/pulls/5": {"body": bad},
+        }
+    )
+    assert set(
+        publish.assert_pr(REPO, 5, "develop", "automation/rdc-dme-sync-1-1", SHA, ["a"])
+    ) == {"base", "head repository", "head ref or sha"}

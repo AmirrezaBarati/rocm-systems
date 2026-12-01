@@ -174,10 +174,8 @@ class Ctx:
     base: Path  # base tree (repo layout)
     head: Path  # edited tree
     handled: list[str]  # DME metric names this run handles
-    explicit: bool  # the run handles explicit `metrics`
     summary: dict | None  # the agent's final JSON
     dme: Path | None = None  # DME checkout (G3, G2 removals)
-    sync_check: Path | None = None  # trusted sync-check script
     runner: object | None = None  # compiles / runs code (G4 head TU, G7, G10)
     results: dict = field(default_factory=dict)
     _cache: dict = field(default_factory=dict)
@@ -268,17 +266,6 @@ def enum_range(header: str) -> tuple[int, int]:
     end = next(i for i, ln in enumerate(lines, 1) if re.match(r"^\}\s*rdc_field_t\s*;", ln))
     start = max(i for i, ln in enumerate(lines[: end - 1], 1) if re.match(r"^typedef\s+enum\b", ln))
     return start, end
-
-
-def enum_values(header: str) -> dict[str, int]:
-    values: dict[str, int] = {}
-    nxt = 0
-    for name, value in enum_entries(header):
-        if value is not None:
-            nxt = value
-        values[name] = nxt
-        nxt += 1
-    return values
 
 
 def binding_fields(text: str) -> dict[str, int]:
@@ -391,7 +378,11 @@ def g1_paths(ctx: Ctx) -> Result:
         except UnicodeDecodeError:
             r.errors.append(f"{rel}: not UTF-8")
             continue
-        added, removed = diff_lines(ctx.text("base", rel) or "", ctx.text("head", rel) or "")
+        btext, htext = ctx.text("base", rel) or "", ctx.text("head", rel) or ""
+        if abs(htext.count("\n") - btext.count("\n")) > c.MAX_CHANGED_LINES:
+            r.errors.append(f"{rel}: more than {c.MAX_CHANGED_LINES} lines added or removed")
+            continue
+        added, removed = diff_lines(btext, htext)
         changed_lines += len(added) + len(removed)
     if changed_lines > c.MAX_CHANGED_LINES:
         r.errors.append(f"{changed_lines} changed lines; at most {c.MAX_CHANGED_LINES}")
@@ -1142,7 +1133,7 @@ def row_rule_errors(row: dict) -> list[str]:
         errs.append("unexpected keys")
     status = row.get("status")
     if status == "mapped":
-        if not isinstance(row.get("rdc"), str) or not c.FIELD_RE.match(row["rdc"]):
+        if not isinstance(row.get("rdc"), str) or not c.FIELD_RE.fullmatch(row["rdc"]):
             errs.append("a mapped row needs an RDC_FI_* or RDC_HEALTH_* field")
         if "reason" in row:
             errs.append("a mapped row has no reason (use note)")

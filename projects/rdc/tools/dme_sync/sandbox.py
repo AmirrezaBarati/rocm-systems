@@ -289,6 +289,11 @@ def copy_back(tree: Path, canonical: Path) -> list[str]:
     return changed
 
 
+def changed_from(base: Path, canonical: Path) -> list[str]:
+    """The allowlisted files whose canonical copy differs from the base tree."""
+    return [rel for rel in c.ALLOWED if (canonical / rel).read_bytes() != (base / rel).read_bytes()]
+
+
 # ---------------------------------------------------------------------------
 # Self-test
 # ---------------------------------------------------------------------------

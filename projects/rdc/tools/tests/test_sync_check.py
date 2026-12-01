@@ -71,7 +71,7 @@ def test_the_repository_mapping_passes_against_its_dme_names(tmp_path):
     rows = json.loads((REPO / MAPPING).read_text())["mappings"]
     d = dme(tmp_path, [r["dme"] for r in rows])
     out = tmp_path / "r.json"
-    assert sync_check(REPO, d, out) in (0, 1)
+    assert sync_check(REPO, d, out) == 0
     rep = json.loads(out.read_text())
     assert rep["removed_dme_metrics"] == [] and rep["unmapped_dme_metrics"] == []
     assert rep["stale_mappings"] == []
@@ -118,3 +118,11 @@ def test_pr_check_fails_on_errors_that_name_no_metric(tmp_path):
 def test_pr_check_prints_odd_names_by_count_only(tmp_path):
     rc, out = pr_check(tmp_path, [row("GPU_A")], [row("GPU_A"), row("GPU_$(x)")], ["GPU_A"])
     assert rc == 1 and "$(x)" not in out and "other names" in out
+
+
+def test_sync_check_refuses_a_dme_tree_without_metrics(tmp_path):
+    root = tree(tmp_path, "t", [row("GPU_A")])
+    empty = tmp_path / "empty"
+    (empty / "pkg").mkdir(parents=True)
+    out = tmp_path / "r.json"
+    assert sync_check(root, empty, out) == 2 and not out.exists()

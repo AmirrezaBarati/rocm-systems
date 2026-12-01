@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 import s2
@@ -56,14 +57,9 @@ def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
 
 def test_empty_change_fails(s2_cases, tmp_path):
     case = s2_cases("energy")
-    ctx = gates.Ctx(
-        base=case.base,
-        head=case.base,
-        handled=[case.field["dme"]],
-        explicit=True,
-        summary=case.agent,
-    )
-    assert not gates.validate(ctx, only=("G2",))["G2"]["ok"]
+    ctx = gates.Ctx(base=case.base, head=case.base, handled=[case.field["dme"]], summary=case.agent)
+    res = gates.validate(ctx, only=("G2",))["G2"]
+    assert not res["ok"] and "the change is empty" in res["errors"]
 
 
 def knobs(new: str) -> str:
@@ -605,7 +601,7 @@ def test_g2_rejects_vague_reasons_and_restyled_rows(s2_cases, tmp_path):
     data = json.loads(m.read_text())
     for row in data["mappings"]:
         if row["dme"] == "GPU_ENERGY_CONSUMED":
-            row.update(status="missing", reason="needs investigation")
+            row.update(status="missing", reason="P3: needs investigation before mapping")
             row.pop("rdc", None)
     m.write_text(c.dump_mapping(data))
     summary = {"metrics": [dict(case.agent["metrics"][0], decision="missing")], "notes": ""}
@@ -679,7 +675,9 @@ def test_g7_rejects_new_dangerous_references(s2_cases, tmp_path, what, anchor, n
         "G1b should not be what stops it"
     )
     res = gates.validate(case.ctx(head=head, run=True), only=("G7",))
+    # g++ may turn a one-character fputs or fprintf into fputc; any of them is a new file write.
     assert not res["G7"]["ok"], what
+    assert any(re.search(r"\b(fputs|fputc|fprintf|fwrite)\b", e) for e in res["G7"]["errors"])
 
 
 @needs_build
@@ -722,3 +720,54 @@ def test_g10_rejects_workflow_commands_in_the_test_output(s2_cases, tmp_path):
     edit(head, TEST, IN_TEST, IN_TEST + '    std::printf("%c%cwarning::x\\n", 58, 58);\n')
     res = gates.validate(case.ctx(head=head, run=True), only=("G10",))
     assert not res["G10"]["ok"]
+
+
+def test_diff_slides_a_new_function_off_the_previous_closing_brace():
+    base = "void a() {\n  x();\n  return;\n}\n\nvoid c() {\n}\n"
+    head = "void a() {\n  x();\n  return;\n}\n\nvoid b() {\n  x();\n  return;\n}\n\nvoid c() {\n}\n"
+    added, removed = gates.diff_lines(base, head)
+    assert removed == []
+    text = "\n".join(t for _, t in added)
+    assert text.count("{") == text.count("}") and "void b() {" in text
+
+
+def test_a_brace_in_a_string_does_not_unbalance_the_slide():
+    assert gates._balanced(['  f("{");', "}", "void g() {", "}"]) is False
+    assert gates._balanced(['void g() { f("{"); }']) is True
+
+
+def test_mapping_only_decisions_pass_the_static_gates(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = tmp_path / "head"
+    import s2 as s2mod
+
+    s2mod.copy_tree(case.base, head)
+    m = head / c.MAPPING
+    data = json.loads(m.read_text())
+    reason = "P3: amdsmi_get_energy_count exists but no RDC field reads it yet"
+    data["mappings"].append(
+        {"dme": case.field["dme"], "rdc": None, "status": "missing", "reason": reason}
+    )
+    m.write_text(c.dump_mapping(data))
+    summary = {
+        "metrics": [{"dme": case.field["dme"], "decision": "missing", "rdc_field": None}],
+        "notes": "",
+    }
+    res = gates.validate(case.ctx(head=head, summary=summary), only=STATIC)
+    assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
+
+
+def test_g3_fails_closed_without_a_report_in_the_agent_job(s2_cases):
+    case = s2_cases("energy")
+    ctx = case.ctx()
+    ctx.dme = case.base  # the agent job always has DME; without a report G3 must fail
+    assert not gates.validate(ctx, only=("G3",))["G3"]["ok"]
+    assert gates.validate(case.ctx(), only=("G3",))["G3"]["ok"]  # local runs have no report
+
+
+def test_python_tokens_of_fstrings_on_this_interpreter():
+    assert (
+        gates.first_dropped('x = f"RDC_FI_A {y}"\n', 'x = f"RDC_FI_A {y}"\nz = 1\n', python=True)
+        is None
+    )
+    assert gates.first_dropped("x = 1\ny = 2\n", "y = 2\n", python=True) is not None

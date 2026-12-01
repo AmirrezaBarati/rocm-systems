@@ -320,13 +320,16 @@ class Runner:
 
         # The repo's pre-commit hooks skip markdown entirely (projects/rdc/.pre-commit-config.yaml).
         files = [f for f in files if not f.endswith(".md")]
+        names = (".clang-format", ".codespellrc", "pyproject.toml")
+        missing = [n for n in names if not (config / n).is_file()]
+        if missing:
+            raise c.StepError(f"formatter config missing: {', '.join(missing)}")
         d = self._step_dir(("head",))
         try:
             root, cfg = d / "head", d / "cfg"
             cfg.mkdir()
-            for name in (".clang-format", ".codespellrc", "pyproject.toml"):
-                if (config / name).exists():
-                    shutil.copy(config / name, cfg / name)
+            for name in names:
+                shutil.copy(config / name, cfg / name)
             if self.user is not None:
                 sandbox.chown_tree(cfg, self.user)
             added = {f: added_ranges(self._base_text(f), (root / f).read_text()) for f in files}

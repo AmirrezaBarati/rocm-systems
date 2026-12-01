@@ -14,19 +14,24 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
-RDC = "projects/rdc"
-HEADER = f"{RDC}/include/rdc/rdc.h"
-FIELD_DATA = f"{RDC}/common/rdc_field.data"
-FETCHER = f"{RDC}/rdc_libs/rdc/src/RdcMetricFetcherImpl.cc"
-SMILIB = f"{RDC}/rdc_libs/rdc/src/RdcSmiLib.cc"
-BINDING = f"{RDC}/python_binding/rdc_bootstrap.py"
-MAPPING = f"{RDC}/tools/dme_rdc_metric_mapping.json"
-CHANGELOG = f"{RDC}/CHANGELOG.md"
-FAKE = f"{RDC}/tests/fake_amdsmi/fake_amdsmi.cc"
-FAKE_VALUES = f"{RDC}/tests/fake_amdsmi/fake_values.inc"
-UNIT_TEST = f"{RDC}/tests/unit/test_field_values.cc"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dme_sync.common import (  # noqa: E402
+    BINDING,
+    CHANGELOG,
+    FAKE,
+    FAKE_VALUES,
+    FETCHER,
+    FIELD_DATA,
+    HEADER,
+    MAPPING,
+    RDC,
+    SMILIB,
+    UNIT_TEST,
+)
+
 NOT_AVAILABLE = f"{RDC}/tests/ci/test_fake_gpu_not_available.py"
 
 FIELDS = {

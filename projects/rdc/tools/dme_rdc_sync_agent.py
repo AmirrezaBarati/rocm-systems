@@ -111,7 +111,7 @@ def cmd_plan(args) -> int:
             f"{result['odd_names']} drifted DME name(s) are not GPU_*/PCIE_* names: map them by hand"
         )
     base_sha = args.base_sha
-    if not c.SHA40_RE.match(base_sha) or not c.SHA40_RE.match(args.dme_sha):
+    if not c.SHA40_RE.fullmatch(base_sha) or not c.SHA40_RE.fullmatch(args.dme_sha):
         raise c.StepError("base_sha and dme_sha must be full commit ids")
     plan.emit_all(inputs, result, base_sha, args.dme_sha)
     out = {
@@ -163,7 +163,7 @@ def cmd_run(args) -> int:
     if (
         not metrics
         or len(metrics) > c.MAX_METRICS
-        or not all(c.METRIC_RE.match(m) for m in metrics)
+        or not all(c.METRIC_RE.fullmatch(m) for m in metrics)
     ):
         raise c.StepError("metrics must be 1-8 GPU_*/PCIE_* names")
     try:
@@ -234,7 +234,6 @@ def cmd_validate(args) -> int:
         base=Path(args.base),
         head=Path(args.head),
         handled=args.metrics.split(","),
-        explicit=True,
         summary=summary,
         runner=run,
     )

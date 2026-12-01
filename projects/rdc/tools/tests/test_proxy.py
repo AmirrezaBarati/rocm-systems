@@ -234,7 +234,11 @@ def test_concurrent_upstream_calls_are_bounded(server, upstream, monkeypatch):
     threads = [threading.Thread(target=lambda: results.append(call(server)[0])) for _ in range(6)]
     for t in threads:
         t.start()
-    time.sleep(1.0)
+    for _ in range(100):  # wait until the slots are full, then check none more get through
+        if upstream.active == proxy.MAX_CONCURRENT:
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
     assert upstream.active == proxy.MAX_CONCURRENT
     upstream.gate.set()
     for t in threads:
@@ -298,6 +302,9 @@ def test_tls_verification_refuses_a_self_signed_upstream(tmp_path):
     try:
         assert call(s, token="t")[0] == 502
         assert up.seen == []
+        # Control: the same upstream works when its certificate is trusted.
+        s.context = ssl.create_default_context(cafile=str(cert))
+        assert call(s, token="t")[0] == 200
     finally:
         s.shutdown()
         up.shutdown()

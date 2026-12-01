@@ -63,7 +63,7 @@ def resolve(env: dict) -> dict:
     if inputs["base"] not in ("develop", "run-ref"):
         raise c.StepError("base must be develop or run-ref")
     if inputs["base"] == "run-ref":
-        if not c.SANDBOX_REF_RE.match(inputs["ref_name"]):
+        if not c.SANDBOX_REF_RE.fullmatch(inputs["ref_name"]):
             raise c.StepError(
                 "base run-ref is only for users/<name>/rdc-dme-sync-sandbox-<slug> branches"
             )
@@ -71,9 +71,9 @@ def resolve(env: dict) -> dict:
     else:
         inputs["base_ref"] = "develop"
     if inputs["publish_run_id"]:
-        if not c.RUN_ID_RE.match(inputs["publish_run_id"]):
+        if not c.RUN_ID_RE.fullmatch(inputs["publish_run_id"]):
             raise c.StepError("publish_run_id must be a run id (digits)")
-        if not c.SHA16_RE.match(inputs["publish_patch_sha"]):
+        if not c.SHA16_RE.fullmatch(inputs["publish_patch_sha"]):
             raise c.StepError(
                 "publish_patch_sha must be the 16 lowercase hex characters the source run printed"
             )
@@ -86,7 +86,7 @@ def resolve(env: dict) -> dict:
     metrics = [m.strip() for m in inputs["metrics"].split(",") if m.strip()]
     if len(metrics) > c.MAX_METRICS:
         raise c.StepError(f"at most {c.MAX_METRICS} metrics per run")
-    bad = [m for m in metrics if not c.METRIC_RE.match(m)]
+    bad = [m for m in metrics if not c.METRIC_RE.fullmatch(m)]
     if bad:
         raise c.StepError(f"{len(bad)} metric name(s) are not GPU_*/PCIE_* names")
     if len(set(metrics)) != len(metrics):
@@ -134,7 +134,7 @@ def drift_names(report: dict) -> tuple[list[str], int]:
     names = set(report.get("unmapped_dme_metrics") or [])
     names |= {s.get("dme") for s in report.get("stale_mappings") or [] if isinstance(s, dict)}
     names |= set(report.get("removed_dme_metrics") or [])
-    good = sorted(n for n in names if isinstance(n, str) and c.METRIC_RE.match(n))
+    good = sorted(n for n in names if isinstance(n, str) and c.METRIC_RE.fullmatch(n))
     return good, len(names) - len(good)
 
 
@@ -314,7 +314,7 @@ def source_run(repo: str, run_id: str, patch_sha: str, inputs: dict, tools_root:
     if run.get("head_branch") != inputs["ref_name"]:
         return {"ok": False, "why": "the source run ran on another branch"}
     head_sha = run.get("head_sha", "")
-    if not c.SHA40_RE.match(head_sha) or not same_trusted_trees(
+    if not c.SHA40_RE.fullmatch(head_sha) or not same_trusted_trees(
         tools_root, head_sha, inputs["sha"]
     ):
         return {"ok": False, "why": "the source run used different workflow or tools files"}
@@ -348,7 +348,7 @@ def source_run(repo: str, run_id: str, patch_sha: str, inputs: dict, tools_root:
         return {"ok": False, "why": "the source run targeted another base"}
     handled = summary.get("handled")
     if not isinstance(handled, list) or not all(
-        isinstance(m, str) and c.METRIC_RE.match(m) for m in handled
+        isinstance(m, str) and c.METRIC_RE.fullmatch(m) for m in handled
     ):
         return {"ok": False, "why": "the source summary is malformed"}
     return {"ok": True, "artifact_id": int(art["id"]), "summary": summary}

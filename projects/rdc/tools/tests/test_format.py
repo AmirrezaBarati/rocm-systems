@@ -11,7 +11,8 @@ import pytest
 import s2
 from conftest import ON_CI, REPO, edit, fmt_bin
 
-from dme_sync import runner
+from dme_sync import common as c
+from dme_sync import runner, sandbox
 
 pytestmark = pytest.mark.skipif(
     fmt_bin() is None and not ON_CI, reason="set FMT_BIN to the formatter venv's bin"
@@ -56,3 +57,34 @@ def test_misspelled_added_lines_go_back_to_the_agent(s2_cases, tmp_path):
     r = runner.Runner(case.base, head, Path(tempfile.mkdtemp(dir=tmp_path)))
     out = r.format_files(changed(case, head), fmt_bin(), CONFIG)
     assert isinstance(out, str) and typo in out
+
+
+def test_a_missing_formatter_config_is_a_setup_error(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    r = runner.Runner(case.base, case.head, Path(tempfile.mkdtemp(dir=tmp_path)))
+    config = tmp_path / "cfg"
+    config.mkdir()
+    (config / ".codespellrc").write_text((CONFIG / ".codespellrc").read_text())
+    with pytest.raises(
+        c.StepError, match=r"formatter config missing: \.clang-format, pyproject\.toml"
+    ):
+        r.format_files(changed(case, case.head), fmt_bin(), config)
+
+
+def test_an_earlier_rounds_edit_is_still_formatted(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    canon = case.fresh_head(tmp_path)
+    edit(
+        canon,
+        s2.FETCHER,
+        "      uint64_t energy_accumulator = 0;\n",
+        "      uint64_t   energy_accumulator=0;\n",
+    )
+    tree = tmp_path / "tree"
+    s2.copy_tree(canon, tree)
+    # The next round leaves every file alone: copy_back sees no change, the base still does.
+    assert sandbox.copy_back(tree, canon) == []
+    assert s2.FETCHER in sandbox.changed_from(case.base, canon)
+    r = runner.Runner(case.base, canon, Path(tempfile.mkdtemp(dir=tmp_path)))
+    out = r.format_files(sandbox.changed_from(case.base, canon), fmt_bin(), CONFIG)
+    assert "      uint64_t energy_accumulator = 0;\n" in out[s2.FETCHER].decode()

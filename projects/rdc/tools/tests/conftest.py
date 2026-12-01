@@ -90,7 +90,6 @@ class S2Case:
             base=self.base,
             head=head,
             handled=[self.field["dme"]],
-            explicit=True,
             summary=summary if summary is not None else self.agent,
             runner=r,
         )
