@@ -285,6 +285,11 @@ like any other RDC change.
   after more than two reads of a field, more than 1.5 s into a run, or at
   values the fakes never produce, passes it. The PR's diff shows it to the
   reviewer.
+- **The self-test does not walk what other jobs left on the runner**: the
+  workspace, the runner's temp directory and the caches in the job's home
+  (lsttserver2-runner2 has ccache directories there that everyone can write).
+  No later step of this job reads them, and whatever everyone can write there
+  is open to every job on the runner already.
 - **Agent code run by the gates can fill the runner's disk** while it runs
   (up to 240 s per step and 15 minutes of gates per round, 256 MB per file);
   what it leaves is deleted after each step.

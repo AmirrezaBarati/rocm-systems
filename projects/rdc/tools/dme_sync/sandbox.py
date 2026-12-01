@@ -483,12 +483,23 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     trusted += [str(run_dir), str(run_dir / "base"), str(run_dir / "tools"), str(run_dir / "dme")]
     # Where later root steps read code or commands from: this step's command files (their
     # directory keeps every earlier step's files, so it gets the write probe as their parent),
-    # the actions, the tool cache and the externals, the job's home and the workspace.
+    # the actions, the tool cache and the externals, and git's config in the job's home.
     roots = [
         os.environ[k]
         for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
         if os.environ.get(k)
     ]
+    # The home keeps other jobs' caches (ccache, pip, uv), which no later step of this job
+    # reads; the checkout post steps' git reads its config there. The home itself gets the
+    # write probe and the owner check.
+    home = "/github/home"
+    if os.path.isdir(home):
+        trusted.append(home)
+        roots += [
+            p
+            for p in (f"{home}/.gitconfig", f"{home}/.git-credentials", f"{home}/.config")
+            if os.path.lexists(p)
+        ]
     # Not the workspace: it holds what other jobs left, and this job's checkouts are deleted once
     # copied into the run directory (the probe still checks that its top is not writable).
     # Of the actions cache (every action any job on this runner used), only the ones this job
@@ -499,7 +510,6 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
         for p in (
             *(f"{actions}/actions/{a}" for a in ACTIONS),
             "/__e",
-            "/github/home",
             "/github/workflow",
             os.environ.get("GITHUB_ACTION_PATH", ""),
         )
