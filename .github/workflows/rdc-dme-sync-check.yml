@@ -344,6 +344,9 @@ jobs:
             --dme-sha "$DME_SHA" --dry-run "$DRY_RUN" --held "$HELD" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --job-start "$JOB_START" || rc=$?
           echo "::$stop::"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::The agent run failed (exit $rc); the job summary has the details."
+          fi
           exit "$rc"
 
       - name: Upload the result

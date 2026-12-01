@@ -771,3 +771,47 @@ def test_python_tokens_of_fstrings_on_this_interpreter():
         is None
     )
     assert gates.first_dropped("x = 1\ny = 2\n", "y = 2\n", python=True) is not None
+
+
+def test_g1_refuses_a_big_line_count_change_before_diffing(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    p = head / TEST
+    p.write_text(p.read_text() + "// x\n" * (c.MAX_CHANGED_LINES + 1))
+    res = gates.validate(case.ctx(head=head), only=("G1",))
+    assert any("lines added or removed" in e for e in errors(res, "G1")), res["G1"]
+
+
+def test_g4_rejects_a_binding_name_that_is_not_a_new_enumerator(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    line = "    RDC_FI_GPU_ENERGY = 301\n"
+    edit(head, BINDING, line, line + "    RDC_FI_GPU_EXTRA = 302\n")
+    res = gates.validate(case.ctx(head=head), only=("G4",))
+    assert "RDC_FI_GPU_EXTRA: in rdc_bootstrap.py but not a new rdc.h enumerator" in errors(
+        res, "G4"
+    )
+
+
+@needs_build
+def test_g4_catches_a_binding_value_that_differs_from_rdc_h(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(head, BINDING, "    RDC_FI_GPU_ENERGY = 301\n", "    RDC_FI_GPU_ENERGY = 305\n")
+    res = gates.validate(case.ctx(head=head, run=True), only=("G4",))
+    assert any(
+        "enumerator values changed" in e and "RDC_FI_GPU_ENERGY" in e for e in errors(res, "G4")
+    ), res["G4"]
+
+
+def test_g5_needs_the_field_data_row(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    p = head / s2.FIELD_DATA
+    text = p.read_text()
+    row = next(
+        ln for ln in text.splitlines(True) if ln.startswith("FLD_DESC_ENT(RDC_FI_GPU_ENERGY,")
+    )
+    p.write_text(text.replace(row, ""))
+    res = gates.validate(case.ctx(head=head), only=("G5",))
+    assert "RDC_FI_GPU_ENERGY: add its FLD_DESC_ENT row" in errors(res, "G5")

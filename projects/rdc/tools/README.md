@@ -172,6 +172,9 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
 3. Wait for RDC CI to pass, then mark the PR ready. The workflow never marks
    PRs ready, approves or merges them.
 
+The RDC code owners (`/projects/rdc/` in `.github/CODEOWNERS`) review bot PRs
+like any other RDC change.
+
 ## Maintenance
 
 - **Raising the Claude Code pin:**
