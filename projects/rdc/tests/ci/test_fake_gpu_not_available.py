@@ -103,7 +103,7 @@ def test_busy_values_the_gpu_does_not_report_are_na(start_rdcd):
     # Like an RDNA GPU's, the fake's gpu_metrics has no per-XCP busy values (so no GPU
     # shows a number here).
     d = start_rdcd()
-    rows = _dmon(d, [519, 520, 521])  # GPU_GFX_BUSY_INST, GPU_VCN_BUSY_INST, GPU_JPEG_BUSY_INST
+    rows = _dmon(d, [519, 520])  # GPU_GFX_BUSY_INST, GPU_VCN_BUSY_INST
     for gpu, values in rows.items():
         assert set(values.values()) == {"N/A"}, f"GPU {gpu}: {values}"
 

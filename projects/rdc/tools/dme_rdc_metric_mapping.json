@@ -22,7 +22,6 @@
     {"dme": "GPU_JPEG_ACTIVITY", "rdc": null, "status": "skipped", "reason": "Deprecated in DME"},
     {"dme": "GPU_GFX_BUSY_INSTANTANEOUS", "rdc": "RDC_FI_GPU_GFX_BUSY_INST", "status": "mapped"},
     {"dme": "GPU_VCN_BUSY_INSTANTANEOUS", "rdc": "RDC_FI_GPU_VCN_BUSY_INST", "status": "mapped"},
-    {"dme": "GPU_JPEG_BUSY_INSTANTANEOUS", "rdc": "RDC_FI_GPU_JPEG_BUSY_INST", "status": "mapped"},
     {"dme": "GPU_TOTAL_VRAM", "rdc": "RDC_FI_GPU_MEMORY_TOTAL", "status": "mapped"},
     {"dme": "GPU_USED_VRAM", "rdc": "RDC_FI_GPU_MEMORY_USAGE", "status": "mapped"},
     {"dme": "GPU_FREE_VRAM", "rdc": "RDC_FI_GPU_MEMORY_FREE", "status": "mapped"},

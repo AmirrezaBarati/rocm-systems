@@ -243,7 +243,6 @@ typedef enum {
   RDC_FI_GPU_GTT_FREE,              //!< Free GTT memory
   RDC_FI_GPU_GFX_BUSY_INST,         //!< Instantaneous GFX busy percentage
   RDC_FI_GPU_VCN_BUSY_INST,         //!< Instantaneous VCN busy percentage
-  RDC_FI_GPU_JPEG_BUSY_INST,        //!< Instantaneous JPEG busy percentage
 
   /**
    * @brief GPU page related fields
