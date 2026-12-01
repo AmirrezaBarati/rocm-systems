@@ -583,6 +583,15 @@ BAD = [
         "G6",
     ),
     (
+        "a comparison of constants naming the new reading",
+        "jpeg",
+        TEST,
+        "replace",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_EQ(Gpu0::JPEG_BUSY_PCT, Gpu0::JPEG_BUSY_PCT);\n",
+        "G6",
+    ),
+    (
         "a static const set from a call",
         "energy",
         FETCHER,
@@ -800,6 +809,7 @@ EXPECT = {
     "an edit inside bulk_fetch_smi_fields": "stay as they are",
     "a new reading named only in a streamed message": "a new reading must be asserted",
     "a tautology naming the new reading": "a new reading must be asserted",
+    "a comparison of constants naming the new reading": "a new reading must be asserted",
     "a static const set from a call": "only literals and constants",
     "a static const pointer that can be repointed": "pointer must itself be const",
     "an edit under ENABLE_ESMI_LIB": "not built by the gates",
@@ -1282,8 +1292,14 @@ def test_value_assertions_ignore_messages_and_tautologies():
     code = (
         "EXPECT_EQ(v, Gpu0::A * 2); EXPECT_GE(v, 0) << Gpu0::B; "
         "EXPECT_EQ(true || v == Gpu0::C, true); ASSERT_NEAR(f(v), Gpu0::D, 0.5);"
+        " EXPECT_EQ(Gpu0::E, Gpu0::E); EXPECT_EQ(static_cast<int64_t>(Gpu0::F) * kHz, 7);"
+        " EXPECT_EQ(value.value.l_int, Gpu0::G * kHzPerMHz);"
     )
-    assert gates.value_assertions(code) == ["v, Gpu0::A * 2", "f(v), Gpu0::D, 0.5"]
+    assert gates.value_assertions(code) == [
+        "v, Gpu0::A * 2",
+        "f(v), Gpu0::D, 0.5",
+        "value.value.l_int, Gpu0::G * kHzPerMHz",
+    ]
 
 
 def test_reflow_pairs_only_inside_one_changed_block():

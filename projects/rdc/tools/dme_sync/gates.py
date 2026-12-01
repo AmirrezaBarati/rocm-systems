@@ -480,9 +480,27 @@ def g1b_content(ctx: Ctx) -> Result:
     return r
 
 
+# Names in an assertion that are not a value the test read.
+_NOT_READ = {
+    "static_cast", "sizeof", "std", "numeric_limits", "max", "min", "lowest", "epsilon",
+    "int", "long", "short", "unsigned", "char", "bool", "float", "double", "size_t",
+    "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+}  # fmt: skip
+
+
+def _names_a_read(args: str) -> bool:
+    """True if args name a variable: a lower-case name that is not a type, a constant, or a
+    member or qualified name (after ., -> or ::)."""
+    for m in re.finditer(r"(?<![\w.>:])([a-z_]\w*)", args):
+        if m.group(1) not in _NOT_READ and not CONSTANT_NAME.fullmatch(m.group(1)):
+            return True
+    return False
+
+
 def value_assertions(code: str) -> list[str]:
     """The argument lists of the value assertions (EXPECT_EQ, ASSERT_NEAR, ...) in code, without
-    their streamed messages; one with ||, && or ? in it does not count."""
+    their streamed messages. One does not count if it has ||, && or ? in it, or compares only
+    constants (EXPECT_EQ(Gpu0::X, Gpu0::X))."""
     out = []
     for m in re.finditer(r"\b(?:EXPECT|ASSERT)_(?:EQ|NEAR|DOUBLE_EQ|FLOAT_EQ)\s*\(", code):
         depth, i = 1, m.end()
@@ -490,7 +508,7 @@ def value_assertions(code: str) -> list[str]:
             depth += {"(": 1, ")": -1}.get(code[i], 0)
             i += 1
         args = code[m.end() : i - 1]
-        if not re.search(r"\|\||&&|\?", args):
+        if not re.search(r"\|\||&&|\?", args) and _names_a_read(args):
             out.append(args)
     return out
 
@@ -1691,7 +1709,8 @@ def g6_fake(ctx: Ctx) -> Result:
             r.errors.append(
                 f"{name}: a new reading must be asserted by a new test "
                 f"(Gpu0::{name} as an argument of EXPECT_EQ, ASSERT_EQ, EXPECT_NEAR or a "
-                "_DOUBLE_EQ or _FLOAT_EQ form, with no logical or conditional operator in it)"
+                "_DOUBLE_EQ or _FLOAT_EQ form that compares it with the value read, with no "
+                "logical or conditional operator in it)"
             )
     shared = {
         n for n in head_rows if sum(1 for b in members.values() if re.search(rf"\bk{n}\b", b)) >= 2
