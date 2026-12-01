@@ -57,8 +57,9 @@ Rules:
 - `RdcSmiLib.cc`: add amd-smi fields to the list in `rdc_telemetry_fields_query`, or they are never
   served.
 - `RdcMetricFetcherImpl.cc`: read it like the reference does, with the same not-supported handling.
-  A small `static` helper function is fine; keep constants inside functions. Call only `amdsmi_get_*`
-  APIs that amdsmi.h declares.
+  A small `static` helper function is fine; keep constants inside functions (`static constexpr`,
+  or `static const` holding literals only). Leave code under `#ifdef ENABLE_ESMI_LIB` alone. Call
+  only `amdsmi_get_*` APIs that amdsmi.h declares.
 - `rdc_bootstrap.py`: add `RDC_FI_NAME = <value>` to `class rdc_field_t` (the value is the previous
   enumerator's + 1), and an `_rdc_metric_type_lookup` entry only if the reference has one.
 - Never add an `#include` or any other preprocessor line. No `::` inside string literals, no casts to
@@ -95,6 +96,7 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
 
 - `Gpu0::<NAME>` is GPU 0's reading of `FAKE_VALUE(NAME, base, step, modulo)` in
   `tests/fake_amdsmi/fake_values.inc` (GPU g reads base + step * g, wrapped at modulo; 0 = no wrap).
+  Use it inside an `EXPECT_` or `ASSERT_` of the new test; a comment does not count.
 - If the fake already returns a reading for that API, use it. Add a new `FAKE_VALUE` row only when
   the API's reading is not served yet; its readings must differ from every other row's on each of
   8 GPUs and from each other (keep base < modulo), and exactly one fake member uses it.

@@ -510,6 +510,42 @@ BAD = [
         "G1b",
     ),
     ("bootstrap coding line", "energy", BINDING, "append", None, "# coding: latin-1\n", "G1b"),
+    (
+        "a static const set from a call",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const uint64_t t0 = now();\n      (void)t0;\n",
+        "G1b",
+    ),
+    (
+        "a static const pointer that can be repointed",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        '      static const char* last = nullptr;\n      last = "x";\n',
+        "G1b",
+    ),
+    (
+        "an edit under ENABLE_ESMI_LIB",
+        "energy",
+        FETCHER,
+        "after",
+        "      value->status = amdsmi_get_cpu_cclk_limit(processor_handle, &cclk);\n",
+        "      (void)cclk;\n",
+        "G1b",
+    ),
+    (
+        "a new reading named only in a comment",
+        "jpeg",
+        TEST,
+        "replace",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_GE(value.value.l_int, 0);  // Gpu0::JPEG_BUSY_PCT\n",
+        "G6",
+    ),
 ]
 
 
@@ -684,6 +720,10 @@ EXPECT = {
     "g_cfg swapped": "no swap/exchange",
     "g_cfg passed to a call": "g_cfg may only be read",
     "static only in a default argument": "must be static, inline",
+    "a static const set from a call": "may hold only literals or a braced list",
+    "a static const pointer that can be repointed": "pointer must itself be const",
+    "an edit under ENABLE_ESMI_LIB": "not built by the gates",
+    "a new reading named only in a comment": "a new reading must be asserted by a new test",
 }
 
 
@@ -794,6 +834,41 @@ GOOD = [
         "  memset(info->reserved, 0, sizeof(info->reserved));\n",
     ),
     ("new fake member", "energy", FAKE, "after", AFTER_KFD, NEW_MEMBER),
+    (
+        "constexpr static and const static",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      constexpr static int kTwo = 2;\n      const static int kThree = 3;\n"
+        "      (void)(kTwo + kThree);\n",
+    ),
+    (
+        "a static const table and a const pointer",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const uint32_t kScale[] = {1, 10, 100};\n"
+        '      static const char* const kName = "x";\n      (void)kScale;\n      (void)kName;\n',
+    ),
+    (
+        "a static constexpr computed",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static constexpr auto kMax = std::numeric_limits<uint16_t>::max();\n"
+        "      (void)kMax;\n",
+    ),
+    (
+        "a helper named like a local of the base",
+        "energy",
+        FETCHER,
+        "before",
+        "static bool smi_not_available_from_u16(uint32_t v) {\n",
+        "static int64_t info_str(int64_t v) { return v; }\n\n",
+    ),
     (
         "a ternary",
         "energy",
@@ -995,7 +1070,7 @@ def test_g10_rejects_a_test_that_passes_without_the_change(s2_cases, tmp_path):
     )
     res = gates.validate(case.ctx(head=head, run=True), only=("G10",))
     assert not res["G10"]["ok"]
-    assert any("without" in e for e in res["G10"]["errors"])
+    assert any("passes without the change" in e for e in res["G10"]["errors"]), res["G10"]
 
 
 @needs_build
@@ -1200,6 +1275,58 @@ def test_g11_catches_changes_only_some_reads_see(s2_cases, tmp_path, what, rel, 
         "reads of existing fields changed" in e and "RDC_FI_POWER_USAGE" in e
         for e in errors(res, "G11")
     ), (what, res["G11"])
+
+
+@needs_build
+def test_g11_reads_the_new_fields_before_the_existing_ones(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    # Reading the new field plants a cached PCIe TX value that an existing field then returns.
+    seed = (
+        "      {\n"
+        "        std::lock_guard<std::mutex> guard(task_mutex_);\n"
+        "        MetricValue& m = async_metrics_[{gpu_index, RDC_FI_PCIE_TX}];\n"
+        "        m.cache_ttl = 1000000000;\n"
+        "        m.last_time = now();\n"
+        "        m.value.status = AMDSMI_STATUS_SUCCESS;\n"
+        "        m.value.type = INTEGER;\n"
+        "        m.value.value.l_int = 42;\n"
+        "      }\n"
+    )
+    edit(head, FETCHER, IN_FETCHER, IN_FETCHER + seed)
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any(
+        "reads of existing fields changed" in e and "RDC_FI_PCIE_TX" in e
+        for e in errors(res, "G11")
+    ), res["G11"]
+
+
+@needs_build
+def test_g11_sees_a_helper_change_only_unwritten_outputs_reach(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        FETCHER,
+        "  return smi_not_available(v) || v == std::numeric_limits<uint16_t>::max();\n",
+        "  return smi_not_available(v) || v == std::numeric_limits<uint16_t>::max() || v == 0;\n",
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any("reads of existing fields changed" in e for e in errors(res, "G11")), res["G11"]
+
+
+@needs_build
+def test_g7_accepts_number_parsing(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        FETCHER,
+        IN_FETCHER,
+        IN_FETCHER + '      const unsigned long parsed = std::stoul("12");\n      (void)parsed;\n',
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G7",))
+    assert res["G7"]["ok"], res["G7"]
 
 
 @needs_build

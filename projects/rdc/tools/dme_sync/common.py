@@ -128,6 +128,10 @@ class StepError(Exception):
     """A step failed in a way the workflow reports, not a bug."""
 
 
+class SandboxError(StepError):
+    """A confined user's process or file outlived its step: the run stops (never gate feedback)."""
+
+
 def emit(name: str, value: str) -> None:
     """Writes a step output after checking it against its pattern (no newlines, no surprises)."""
     pattern = _OUTPUT_RES.get(name)
@@ -245,6 +249,11 @@ def read_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
     if not path.is_file() or path.is_symlink() or st.st_size > limit:
         raise StepError(f"not a regular file within {limit} bytes: {path.name}")
     return path.read_text(encoding="utf-8")
+
+
+def auto_publish(value: str | None) -> bool:
+    """RDC_DME_SYNC_AUTO_PUBLISH: unset or "true" opens PRs; anything else holds them."""
+    return (value or "").strip().lower() in ("", "true")
 
 
 def load_sync_check(path: Path):

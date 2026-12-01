@@ -196,6 +196,9 @@ def reap() -> None:
 
 
 TMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
+# The actions the agent job runs (a test checks the workflow against it); the self-test walks
+# their directories in the actions cache.
+ACTIONS = ("checkout", "setup-node", "upload-artifact")
 
 
 def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
@@ -205,7 +208,7 @@ def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
     def owned(root: str) -> list[os.DirEntry]:
         try:
             entries = list(os.scandir(root))
-        except OSError:
+        except FileNotFoundError:
             return []
         out = []
         for e in entries:
@@ -227,16 +230,21 @@ def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
                 pass
         left = owned(root)
         if left:
-            raise c.StepError(f"{len(left)} entries of uid {uid} survive the cleanup of {root}")
+            raise c.SandboxError(f"{len(left)} entries of uid {uid} survive the cleanup of {root}")
 
 
 def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> list[str]:
     """Entries under roots that a confined user could change: owned by one of uids, or writable
     by everyone (a sticky directory excepted). Symlinks are not followed."""
     problems: list[str] = []
+
+    def unreadable(e: OSError) -> None:
+        if not isinstance(e, FileNotFoundError):
+            problems.append(f"{e.filename}: cannot be checked ({e.strerror})")
+
     for root in roots:
         paths = [root]
-        for dirpath, dirnames, filenames in os.walk(root):
+        for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
             paths += [os.path.join(dirpath, n) for n in dirnames + filenames]
             if len(paths) > limit:
                 return problems + [f"more than {limit} entries under {root}; not all checked"]
@@ -286,7 +294,7 @@ def kill_user(uid: int, wait: float = 5.0) -> None:
             remove_owned(uid)
             return
         if time.monotonic() > deadline:
-            raise c.StepError(f"processes of uid {uid} survive SIGKILL")
+            raise c.SandboxError(f"processes of uid {uid} survive SIGKILL")
         time.sleep(0.1)
 
 
@@ -454,7 +462,7 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     roots += [
         p
         for p in (
-            *(f"{actions}/actions/{a}" for a in ("checkout", "setup-node", "upload-artifact")),
+            *(f"{actions}/actions/{a}" for a in ACTIONS),
             "/__e",
             "/github/home",
             "/github/workflow",
@@ -480,6 +488,8 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     trusted += roots + sorted(set(cache)) + sorted(set(run_from))
     if os.path.isdir(actions):
         trusted.append(actions)
+    # Whoever can write a walked directory's parent can swap the directory.
+    trusted += sorted({str(p) for r in roots for p in Path(r).parents} - set(trusted))
     problems += loose_entries(roots, set(USERS.values()))
     problems += sticky_problems(TMP_ROOTS)
     for name, uid in USERS.items():

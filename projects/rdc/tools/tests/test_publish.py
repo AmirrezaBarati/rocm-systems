@@ -173,6 +173,23 @@ def target(s2_cases, tmp_path):
     return case, root, sha, patch, summ
 
 
+def test_the_gate_list_says_what_did_not_run():
+    lines = publish._gates(
+        {
+            "gates": {
+                "G1": {"ok": False, "errors": ["x: not one of the files"], "notes": []},
+                "G10": {"ok": True, "errors": [], "notes": ["not run: the static checks failed"]},
+                "G11": {"ok": True, "errors": [], "notes": []},
+            }
+        }
+    )
+    assert lines == [
+        "- G1: FAIL (x: not one of the files)",
+        "- G10: not run (not run: the static checks failed)",
+        "- G11: pass",
+    ]
+
+
 def test_prepare_applies_and_regates_the_patch(target, tmp_path):
     case, root, sha, patch, summ = target
     files = publish.prepare(root, tmp_path / "work", summ, patch, sha, [case.field["dme"]])
@@ -207,7 +224,7 @@ import json, os, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 args = sys.argv[1:]
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
-path = [a for a in args if a.startswith("repos/")][0]
+path = [a for a in args if a.startswith(("repos/", "search/"))][0]
 data = json.load(sys.stdin) if "--input" in args else None
 state.setdefault("calls", []).append([method, path, data])
 json.dump(state, open(os.environ["FAKE_GH_STATE"], "w"))
@@ -248,6 +265,52 @@ def issue(number, outcome, base="develop", author=plan.ISSUE_BOT):
         "user": {"login": author},
         "body": c.issue_marker(["GPU_A"], base, outcome, "2026-11-01"),
     }
+
+
+def bot_pr(number, base="develop", merged=False, closed_at=None, ref=None):
+    return {
+        "number": number,
+        "user": {"login": plan.BOT},
+        "head": {"ref": ref or f"{c.BRANCH_PREFIX}{number}-1"},
+        "base": {"ref": base},
+        "merged_at": "2026-01-01T00:00:00Z" if merged else None,
+        "closed_at": closed_at,
+        "body": "",
+    }
+
+
+def test_bot_prs_finds_a_pr_beyond_the_first_page_of_the_list(fake_gh):
+    set_responses, calls = fake_gh
+    set_responses(
+        {
+            f"repos/{REPO}/pulls?state=open": {"body": [bot_pr(1, ref="other/branch")]},
+            "search/issues": {"body": {"items": [{"number": 7}, {"number": 8}]}},
+            f"repos/{REPO}/pulls/7": {"body": bot_pr(7)},
+            f"repos/{REPO}/pulls/8": {"body": bot_pr(8, base="users/x/elsewhere")},
+        }
+    )
+    assert [p["number"] for p in plan.bot_prs(REPO, "develop", "open")] == [7]
+    query = next(p for m, p, _ in calls() if p.startswith("search/"))
+    assert "author%3Aapp%2Fsystems-assistant" in query and "is%3Aopen" in query
+
+
+def test_bot_prs_takes_the_newest_unmerged_closed_pr(fake_gh):
+    set_responses, calls = fake_gh
+    items = [
+        {"number": 5, "closed_at": "2026-11-05", "pull_request": {"merged_at": None}},
+        {"number": 9, "closed_at": "2026-11-09", "pull_request": {"merged_at": "2026-11-09"}},
+        {"number": 6, "closed_at": "2026-11-06", "pull_request": {"merged_at": None}},
+    ]
+    set_responses(
+        {
+            f"repos/{REPO}/pulls?state=closed": {"body": []},
+            "search/issues": {"body": {"items": items}},
+            f"repos/{REPO}/pulls/6": {"body": bot_pr(6, closed_at="2026-11-06")},
+            f"repos/{REPO}/pulls/5": {"body": bot_pr(5, closed_at="2026-11-05")},
+        }
+    )
+    assert [p["number"] for p in plan.bot_prs(REPO, "develop", "closed")] == [6]
+    assert not any(p.endswith("/pulls/9") or p.endswith("/pulls/5") for _, p, _ in calls())
 
 
 def test_upsert_creates_then_updates_and_comments_only_on_a_new_outcome(fake_gh):
@@ -554,6 +617,57 @@ def test_pr_body_names_both_bases_when_the_base_moved():
     assert f"on base {SHA[:12]}" in body and f"applies it to {'f' * 12}" in body
     same = publish.pr_body(dict(summary, base_sha="f" * 40), plan_data, "u", None, "123")
     assert "applies it to" not in same
+
+
+def test_publish_of_another_branchs_run_writes_only_its_run_summary(tmp_path, monkeypatch):
+    import argparse
+
+    import dme_rdc_sync_agent as cli
+
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(
+        json.dumps({"handled": ["GPU_A"], "base_ref": "develop", "base_sha": SHA, "dme_sha": SHA})
+    )
+    summary = {
+        "outcome": "gates_failed",
+        "held": True,
+        "handled": ["GPU_A"],
+        "base_ref": "develop",
+        "base_sha": SHA,
+        "drift16": c.drift16(["GPU_A"]),
+        "gates": {"G1": {"ok": False, "errors": ["x: not one of the files"], "notes": []}},
+        "notes": [],
+        "decisions": [],
+        "generated": "2026-12-01T00:00:00Z",
+    }
+    issues = []
+    monkeypatch.setattr(publish, "base_is_ancestor", lambda *a: True)
+    monkeypatch.setattr(publish, "find_summary", lambda *a: (summary, None))
+    monkeypatch.setattr(publish, "upsert_issue", lambda *a: issues.append(a) or 5)
+    step = tmp_path / "step.md"
+    for k, v in {
+        "GITHUB_REPOSITORY": REPO,
+        "GITHUB_RUN_ID": "9",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_SHA": SHA,
+        "GITHUB_OUTPUT": str(tmp_path / "out"),
+        "GITHUB_STEP_SUMMARY": str(step),
+    }.items():
+        monkeypatch.setenv(k, v)
+    args = argparse.Namespace(
+        work=str(tmp_path / "w"),
+        plan=str(plan_file),
+        publish_from="",
+        artifact_id="",
+        pr_allowed=False,
+        target=str(tmp_path / "t"),
+    )
+    for ref, written in (("users/x/feature", 0), ("develop", 1)):
+        monkeypatch.setenv("GITHUB_REF_NAME", ref)
+        step.write_text("")
+        assert cli.cmd_publish(args) == 1  # gates_failed: the run is red
+        assert len(issues) == written, ref
+        assert "x: not one of the files" in step.read_text(), ref
 
 
 def test_check_summary_refuses_a_malformed_base_or_decision_list():

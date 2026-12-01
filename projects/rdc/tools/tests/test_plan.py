@@ -120,6 +120,12 @@ def test_truth_table_agent_path():
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
     p = compute({"INPUT_BASE": "run-ref", "GITHUB_REF_NAME": "users/a.b/rdc-dme-sync-sandbox-jpeg"})
     assert (p["pr_allowed"], p["held"]) == (True, False)
+    # Nor does such a run close develop's tracking issue.
+    assert compute({"GITHUB_REF_NAME": "users/a.b/feature"}, rep=report())["tidy"] is False
+    assert compute(rep=report())["tidy"] is True
+    # A typo in the variable holds, as `false` does.
+    for value, held in (("", False), ("TRUE", False), ("false", True), ("no", True)):
+        assert compute({"AUTO_PUBLISH": value})["held"] is held, value
     p = compute(rep=report())
     assert (p["run_agent"], p["publish"], p["tidy"], p["drift"]) == (False, False, True, False)
     p = compute({"INPUT_DRY_RUN": "true"}, rep=report())

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import subprocess
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def resolve(env: dict) -> dict:
         "run_id": env.get("GITHUB_RUN_ID", ""),
         "run_attempt": env.get("GITHUB_RUN_ATTEMPT", "1"),
         "repo": env.get("GITHUB_REPOSITORY", ""),
-        "auto_publish": env.get("AUTO_PUBLISH", "").strip().lower() != "false",
+        "auto_publish": c.auto_publish(env.get("AUTO_PUBLISH")),
     }
     if inputs["model"] not in c.MODELS:
         raise c.StepError("model must be one of " + ", ".join(c.MODELS))
@@ -191,10 +192,10 @@ def compute(
         plan["skip_reason"] = why if (why == "open_pr" or not inputs["force"]) else ""
     run_agent = bool(plan["handled"]) and not inputs["publish_run_id"] and not plan["skip_reason"]
     publish_from = bool(plan["publish_from"])
-    # A run of a branch's own tools against develop never publishes by itself.
-    held = not inputs["auto_publish"] or (
-        inputs["base_ref"] == "develop" and inputs["ref_name"] != "develop"
-    )
+    # A run of another branch's tools against develop never publishes by itself, and leaves
+    # develop's tracking issue (its skip markers) alone.
+    foreign = inputs["base_ref"] == "develop" and inputs["ref_name"] != "develop"
+    held = not inputs["auto_publish"] or foreign
     plan.update(
         run_agent=run_agent,
         held=held,
@@ -203,7 +204,8 @@ def compute(
         tidy=not inputs["dry_run"]
         and not plan["drift"]
         and not run_agent
-        and not inputs["publish_run_id"],
+        and not inputs["publish_run_id"]
+        and not foreign,
     )
     return plan
 
@@ -255,15 +257,48 @@ def gh_bytes(path: str, timeout: int = 120) -> bytes:
     return proc.stdout
 
 
+def _ours(pr: dict, base: str) -> bool:
+    return (
+        (pr.get("user") or {}).get("login") == BOT
+        and (pr.get("head") or {}).get("ref", "").startswith(c.BRANCH_PREFIX)
+        and (pr.get("base") or {}).get("ref") == base
+    )
+
+
 def bot_prs(repo: str, base: str, state: str) -> list[dict]:
-    query = f"repos/{repo}/pulls?state={state}&base={base}&per_page=100&sort=updated&direction=desc"
-    prs = gh_json(query)
-    out = [
-        p
-        for p in prs
-        if (p.get("user") or {}).get("login") == BOT
-        and (p.get("head") or {}).get("ref", "").startswith(c.BRANCH_PREFIX)
-    ]
+    """This workflow's PRs against base. The pulls list returns at most 100 PRs and develop has
+    hundreds open, so search finds the rest: every open PR of the app, and its closed PRs with
+    the label (only the newest unmerged one is needed). The newest page of the list covers PRs
+    the search index does not have yet."""
+    found = {}
+    recent = (
+        f"repos/{repo}/pulls?state={state}&base={base}&per_page=100&sort=updated&direction=desc"
+    )
+    for p in gh_json(recent):
+        if _ours(p, base):
+            found[p["number"]] = p
+    q = f"repo:{repo} is:pr is:{state} base:{base} author:app/{BOT.removesuffix('[bot]')}"
+    if state == "closed":
+        q += f" label:{LABEL}"
+    items: list[dict] = []
+    for page in range(1, 11):
+        query = urllib.parse.urlencode({"q": q, "per_page": 100, "page": page})
+        batch = gh_json(f"search/issues?{query}").get("items") or []
+        items += batch
+        if len(batch) < 100:
+            break
+    if state == "closed":
+        items = [i for i in items if not (i.get("pull_request") or {}).get("merged_at")]
+        items.sort(key=lambda i: i.get("closed_at") or "", reverse=True)
+    for item in items:
+        if item.get("number") in found:
+            continue
+        p = gh_json(f"repos/{repo}/pulls/{int(item['number'])}")
+        if _ours(p, base):
+            found[p["number"]] = p
+            if state == "closed":
+                break
+    out = list(found.values())
     if state == "closed":
         out = [p for p in out if not p.get("merged_at")]
         out.sort(key=lambda p: p.get("closed_at") or "", reverse=True)

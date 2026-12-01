@@ -270,7 +270,7 @@ class Runner:
                 from . import sandbox
 
                 sandbox.chown_tree(d / "base", 0)
-                for p in (d / "base").rglob("*"):
+                for p in [d / "base", *(d / "base").rglob("*")]:
                     if not p.is_symlink():
                         p.chmod(stat.S_IMODE(p.lstat().st_mode) & ~0o022)
             out: dict = {"built": True}

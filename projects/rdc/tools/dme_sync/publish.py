@@ -226,8 +226,14 @@ def _table(summary: dict) -> list[str]:
 def _gates(summary: dict) -> list[str]:
     out = []
     for name, res in (summary.get("gates") or {}).items():
-        mark = "pass" if res.get("ok") else "FAIL"
-        extra = "; ".join(c.sanitize(e, 160) for e in (res.get("errors") or [])[:3])
+        notes = [str(n) for n in res.get("notes") or []]
+        if not res.get("ok"):
+            mark, shown = "FAIL", res.get("errors") or []
+        elif any(n.startswith("not run") for n in notes):
+            mark, shown = "not run", notes
+        else:
+            mark, shown = "pass", notes
+        extra = "; ".join(c.sanitize(e, 160) for e in shown[:3])
         out.append(f"- {c.sanitize(name, 10)}: {mark}" + (f" ({extra})" if extra else ""))
     return out
 
@@ -320,7 +326,7 @@ def pr_body(
         "- [ ] The added code and tests do only what the field needs",
         "- [ ] RDC CI is green; then mark this PR ready",
         "",
-        "The agent could edit only 11 files (see projects/rdc/tools/README.md); a metric that needs more is "
+        f"The agent could edit only {len(c.ALLOWED)} files (see projects/rdc/tools/README.md); a metric that needs more is "
         "left missing for a person.",
     ]
     if issue:

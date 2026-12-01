@@ -36,6 +36,7 @@ class Upstream(ThreadingHTTPServer):
         self.mode = "ok"
         self.gate = threading.Event()
         self.gate.set()
+        self.release = threading.Event()
         self.active = 0
         self.peak = 0
         self.lock = threading.Lock()
@@ -78,6 +79,25 @@ class UpstreamHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Encoding", "gzip")
+            elif mode == "te_gzip":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Transfer-Encoding", "gzip, chunked")
+                self.end_headers()
+                self.wfile.write(b"5\r\nhello\r\n0\r\n\r\n")
+                self.close_connection = True
+                return
+            elif mode == "stream_slow":
+                first, second = b"data: one\n\n", b"data: two\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(first) + len(second)))
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                self.server.release.wait(10)
+                self.wfile.write(second)
+                return
             elif mode in ("stream_key", "ok_key"):
                 # The key split across two writes, so the proxy reads it in two chunks.
                 first, second = b"data: " + KEY[:5].encode(), KEY[5:].encode() + b"\n\n"
@@ -487,6 +507,29 @@ def test_an_encoded_response_is_refused(server, upstream):
     upstream.mode = "gzip"
     status, _, body = call(server)
     assert status == 502 and b"compressed" not in body
+    upstream.mode = "te_gzip"
+    status, _, body = call(server)
+    assert status == 502 and b"hello" not in body
+
+
+def test_a_stream_is_forwarded_as_it_arrives(server, upstream):
+    upstream.mode = "stream_slow"
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+    body = json.dumps({"model": MODEL.lower(), "messages": []}).encode()
+    conn.request(
+        "POST",
+        "/v1/messages",
+        body,
+        {"Content-Type": "application/json", "x-api-key": "round-token-1"},
+    )
+    r = conn.getresponse()
+    try:
+        # No end of the first event can start the key, so none of it waits for the second.
+        assert r.read1(65536) == b"data: one\n\n"
+    finally:
+        upstream.release.set()
+    assert r.read() == b"data: two\n\n"
+    conn.close()
 
 
 def test_a_deeply_nested_body_is_refused(server, upstream):

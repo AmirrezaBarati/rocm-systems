@@ -76,6 +76,7 @@ class State:
     session: str = ""
     notes: list[str] = field(default_factory=list)
     held: bool = False
+    unanswered: int = 0  # rounds in which the gateway answered no request
 
     def left(self) -> float:
         return DEADLINE_S - (time.monotonic() - self.started)
@@ -462,6 +463,8 @@ def run(
             sandbox.kill_user(sandbox.AGENT_UID)
         after = proxy_stats(layout)
         state.requests.append(after.get("requests", 0) - before.get("requests", 0))
+        if after.get("requests", 0) > before.get("requests", 0) and answered(before, after) == 0:
+            state.unanswered += 1
         if cap_hit():
             state.notes.append(f"round {k}: the proxy request cap was reached")
         state.session = res.get("session_id") or state.session
@@ -545,7 +548,12 @@ def run(
     )
     passed = passed_all(results)
     if not passed:
-        summary["outcome"] = "gates_failed"
+        if state.rounds and state.unanswered == state.rounds:
+            # The preflight passed, then the gateway failed: not the change's fault.
+            summary["outcome"] = "gateway_error"
+            summary["notes"] = state.notes + ["no round got an answer from the gateway"]
+        else:
+            summary["outcome"] = "gates_failed"
         return summary
     decisions = [d.get("decision") for d in summary["decisions"]]
     if decisions and all(d == "missing" for d in decisions):
@@ -554,6 +562,16 @@ def run(
         return summary
     summary["outcome"] = "held" if state.held else "pr"
     return summary
+
+
+def answered(before: dict, after: dict) -> int:
+    """Successful gateway answers between two proxy stats snapshots."""
+
+    def ok(stats: dict) -> int:
+        status = stats.get("status") or {}
+        return sum(v for k, v in status.items() if str(k)[:1] == "2" and isinstance(v, int))
+
+    return ok(after) - ok(before)
 
 
 def passed_all(results: dict) -> bool:

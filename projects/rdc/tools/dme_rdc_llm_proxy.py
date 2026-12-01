@@ -314,6 +314,10 @@ class Handler(BaseHTTPRequestHandler):
                 # The key could not be found in compressed bytes.
                 self.server.count("status", "encoded")
                 return self._reply(502, "upstream sent an encoded body")
+            if (resp.getheader("Transfer-Encoding") or "chunked").strip().lower() != "chunked":
+                # http.client unframes only "chunked"; any other coding would pass through raw.
+                self.server.count("status", "encoded")
+                return self._reply(502, "upstream sent an encoded body")
             streaming = "text/event-stream" in (resp.getheader("Content-Type") or "")
             if resp.status >= 400 and not streaming:
                 data = resp.read(MAX_RESPONSE + 1)[:MAX_RESPONSE]

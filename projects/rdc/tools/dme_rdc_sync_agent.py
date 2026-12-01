@@ -284,7 +284,7 @@ def cmd_publish(args) -> int:
         repo, publish_from or run_id, args.artifact_id if publish_from else ""
     )
     outcome = publish.effective_outcome(
-        summary, agent_path, args.pr_allowed, env.get("AUTO_PUBLISH", "").strip().lower() != "false"
+        summary, agent_path, args.pr_allowed, c.auto_publish(env.get("AUTO_PUBLISH"))
     )
     if summary is not None:
         check_summary(summary, plan_data, agent_path)
@@ -327,10 +327,15 @@ def cmd_publish(args) -> int:
         body = publish.issue_body(outcome, summary, plan_data, run_url, publish_from or run_id, at)
         if c.secret_hits(body, allow=shas):
             raise c.StepError("the secret scan matched the issue text")
-        number = publish.upsert_issue(repo, base, outcome, body)
-        plan.job_summary(
-            [f"Tracking issue #{number}: {publish.OUTCOME_TEXT.get(outcome, outcome)}"]
-        )
+        lines = body.splitlines()
+        # Another branch's tools against develop report only here, not in develop's tracking
+        # issue and its markers.
+        if not (base == "develop" and inputs["ref_name"] != "develop"):
+            number = publish.upsert_issue(repo, base, outcome, body)
+            lines = [f"Tracking issue #{number}: {publish.OUTCOME_TEXT.get(outcome, outcome)}", ""]
+            lines += body.splitlines()
+        # The run keeps what it reported, after a later run rewrites the issue.
+        plan.job_summary(lines)
     for k, v in outputs.items():
         c.emit(k, v)
     # The run is red unless it opened a PR, held a patch for a human, or found one open already.

@@ -82,6 +82,50 @@ def test_the_cleanup_kills_both_sandbox_users():
     assert killed == {sandbox.AGENT_UID, sandbox.GATE_UID}
 
 
+def test_the_self_test_walks_every_action_the_agent_job_runs():
+    from dme_sync import sandbox
+
+    used = {s["uses"].split("@")[0] for s in JOBS["agent"]["steps"] if "uses" in s}
+    assert used == {f"actions/{a}" for a in sandbox.ACTIONS}
+
+
+def test_the_workflow_matches_the_tools_constants():
+    from dme_sync import common as c
+
+    assert ON["workflow_dispatch"]["inputs"]["model"]["options"] == list(c.MODELS)
+    assert f"--model {c.HAIKU}" in TEXT
+    # The agent's container is RDC CI's.
+    image = re.search(r"RDC_DOCKER_IMAGE \|\| '([^']+)'", TEXT).group(1)
+    ci = (REPO / ".github/workflows/rdc-ci.yml").read_text()
+    assert f"RDC_DOCKER_IMAGE || '{image}'" in ci
+    # The prompt lists the characters G1b and G2 allow.
+    allowed = re.search(r"\[A-Za-z0-9 ([^\]]*)\]", c.REASON_CHARS.pattern).group(1)
+    prompt = (TOOLS / "dme_rdc_sync_agent_prompt.md").read_text()
+    assert prompt.count(f"`{allowed}`") == 2
+    assert f"these {len(c.ALLOWED)} existing files" in (TOOLS / "README.md").read_text()
+
+
+def test_the_pr_trigger_covers_what_the_agent_edits_and_the_gates_build():
+    import fnmatch
+
+    from dme_sync import common as c
+    from dme_sync import gates
+
+    paths = ON["pull_request"]["paths"]
+    needed = set(c.ALLOWED) - {c.CHANGELOG}
+    needed |= set(gates.G7_TUS.values()) | {c.AMDSMI_HEADER, c.GOLDEN}
+    needed |= {
+        f"{c.RDC}/rdc_libs/rdc/src/SmiUtils.cc",
+        f"{c.RDC}/common/rdc_capabilities.cc",
+        f"{c.RDC}/rdc_libs/bootstrap/src/RdcBootStrap.cc",
+        f"{c.RDC}/.clang-format",
+        f"{c.RDC}/pyproject.toml",
+    }
+    missing = [f for f in sorted(needed) if not any(fnmatch.fnmatch(f, p) for p in paths)]
+    assert missing == []
+    assert not any(fnmatch.fnmatch(c.CHANGELOG, p) for p in paths)
+
+
 def test_runs_of_one_target_wait_for_each_other():
     conc = DATA["concurrency"]
     assert "github.event.pull_request.number" in conc["group"]

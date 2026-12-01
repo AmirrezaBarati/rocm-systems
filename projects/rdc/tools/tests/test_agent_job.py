@@ -195,6 +195,66 @@ def test_remove_owned_skips_vanished_entries_and_fails_on_unreadable_ones(tmp_pa
         sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
 
 
+def test_sandbox_failures_end_the_run_instead_of_failing_a_gate(s2_cases, monkeypatch):
+    from dme_sync import gates
+
+    def survive(*a, **k):
+        raise c.SandboxError("processes of uid 61421 survive SIGKILL")
+
+    monkeypatch.setattr(gates, "g10_tests", survive)
+    case = s2_cases("energy")
+    with pytest.raises(c.SandboxError):
+        gates.validate(case.ctx(), only=("G10",))
+
+
+def test_loose_entries_reports_what_it_cannot_read(tmp_path, monkeypatch):
+    def walk(root, onerror=None, **k):
+        onerror(PermissionError(13, "Permission denied", str(tmp_path / "x")))
+        return iter([])
+
+    monkeypatch.setattr(sandbox.os, "walk", walk)
+    found = sandbox.loose_entries([str(tmp_path)], {12345})
+    assert found == [f"{tmp_path / 'x'}: cannot be checked (Permission denied)"]
+
+
+def test_field_probe_hands_the_base_build_to_root_before_any_change_runs(tmp_path, monkeypatch):
+    from conftest import REPO
+
+    from dme_sync import runner
+
+    owners, runs = [], []
+    monkeypatch.setattr(sandbox, "chown_tree", lambda root, uid: owners.append((root, uid)))
+    monkeypatch.setattr(sandbox, "kill_user", lambda uid, wait=5.0: None)
+    monkeypatch.setattr(runner.Runner, "_build_unit_tests", lambda self, rdc: (True, ""))
+
+    def fake_exec(self, argv, cwd, timeout=None, env=None, cap=0):
+        base = Path(cwd).parents[2] / "base"
+        loose = [
+            p for p in [base, *base.rglob("*")] if not p.is_symlink() and p.lstat().st_mode & 0o022
+        ]
+        runs.append((Path(cwd).parents[1].name, env["DMESYNC_DELAY_MS"], len(loose)))
+        return 0, "", False
+
+    monkeypatch.setattr(runner.Runner, "exec", fake_exec)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    r = runner.Runner(REPO, REPO, scratch, user=os.getuid())
+    assert r.field_probe("// probe") == {
+        "built": True,
+        **{k: {"rc": 0, "log": "", "timed_out": False} for k in ("base1", "base2", "head")},
+    }
+    assert [(Path(root).name, uid) for root, uid in owners][-1] == ("base", 0)
+    # Both base runs come first, and no base entry is writable by group or others.
+    assert runs == [("base", "0", 0), ("base", "1500", 0), ("head", "700", 0)]
+
+
+def test_answered_counts_successful_gateway_answers():
+    before = {"status": {"200": 3, "502": 1, "started": 1}}
+    assert driver.answered(before, {"status": {"200": 3, "502": 4, "started": 1}}) == 0
+    assert driver.answered(before, {"status": {"200": 5, "502": 1, "started": 1}}) == 2
+    assert driver.answered({}, {"status": {"201": 1}}) == 1
+
+
 def test_loose_entries_reports_a_confined_users_symlink(tmp_path):
     d = tmp_path / "d"
     d.mkdir()

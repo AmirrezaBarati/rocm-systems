@@ -97,6 +97,8 @@ ALLOWED_NEW_UNDEFINED = (
         r"|ldexp|frexp|modf|cbrt|hypot|rint|nearbyint)f?$"
     ),
     re.compile(r"^(snprintf|vsnprintf)$"),
+    # std::stoul and friends (glibc 2.38+ names them __isoc23_*).
+    re.compile(r"^((__isoc23_)?strto(l|ll|ul|ull|f|d|ld)|__errno_location)$"),
     re.compile(r"^amdsmi_get_\w+$"),
 )
 ALLOWED_NEW_UNDEFINED_DEMANGLED = (
@@ -463,13 +465,44 @@ def g1b_content(ctx: Ctx) -> Result:
             r.errors += [f"{rel}: {e}" for e in smilib_rule(head, tokens, added, reflow)]
         elif rel == c.ROCP:
             r.errors += [f"{rel}: {e}" for e in rocp_rule(head, tokens, added, reflow)]
-        elif rel == c.FAKE:
+        if rel in (c.FETCHER, c.FAKE):
+            r.errors += [
+                f"{rel}: {ln}: code under #ifdef ENABLE_ESMI_LIB is not built by the gates "
+                "(CPU fields are out of scope)"
+                for ln in sorted(new_lines & esmi_lines(tokens))
+            ]
+        if rel == c.FAKE:
             r.errors += [f"{rel}: {e}" for e in fake_rule(ctx, base, tokens, new_lines)]
-        elif rel == c.UNIT_TEST:
+        if rel == c.UNIT_TEST:
             r.errors += [f"{rel}: {e}" for e in test_rule(base, tokens, new_lines)]
         elif rel == c.FETCHER:
             r.errors += [f"{rel}: {e}" for e in fetcher_rule(base, tokens, new_lines)]
     return r
+
+
+def esmi_lines(tokens: list[cxx.Token]) -> set[int]:
+    """Lines of the ENABLE_ESMI_LIB branch of each #ifdef: the gates build without it."""
+    out: set[int] = set()
+    stack: list[tuple[bool, int]] = []
+    for t in tokens:
+        if t.kind != "pp":
+            continue
+        m = re.match(r"#\s*(\w+)\s*(\w*)", t.text)
+        if not m:
+            continue
+        word, arg = m.group(1), m.group(2)
+        if word in ("if", "ifdef", "ifndef"):
+            stack.append((word == "ifdef" and arg == "ENABLE_ESMI_LIB", t.line))
+        elif word in ("else", "elif") and stack:
+            esmi, start = stack[-1]
+            if esmi:
+                out.update(range(start, t.line + 1))
+            stack[-1] = (False, t.line)
+        elif word == "endif" and stack:
+            esmi, start = stack.pop()
+            if esmi:
+                out.update(range(start, t.line + 1))
+    return out
 
 
 def _code_tokens(text: str, python: bool) -> list[tuple[int, str]]:
@@ -983,8 +1016,13 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
     errs: list[str] = []
     btoks = cxx.tokenize(base)
     base_items = {(it.kind, it.name) for it in _all_items(btoks)}
-    # Any name the base defines or uses: a new function by that name could take over a call.
-    base_names = {name for _, name in base_items} | {t.text for t in btoks if t.kind == "id"}
+    # Any name the base defines or calls: a new function by that name could take over a call.
+    called = {
+        t.text
+        for i, t in enumerate(btoks)
+        if t.kind == "id" and (_sig_neighbors(btoks, i)[1] or t).text == "("
+    }
+    base_names = {name for _, name in base_items} | called
 
     def walk(level: list[cxx.Item], anonymous: bool, k: int) -> str | None:
         it = cxx.item_at(level, k)
@@ -1036,10 +1074,40 @@ def state_errors(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
         if t.text in ("thread_local", "mutable", "volatile") or t.text.startswith("atomic"):
             errs.append(f"{t.line}: no '{t.text}': new code may not keep state between calls")
         elif t.text == "static" and any(b0 < k < b1 for b0, b1 in bodies):
-            _, nxt = _sig_neighbors(tokens, k)
-            if nxt is None or nxt.text not in ("const", "constexpr"):
-                errs.append(f"{t.line}: no static locals (use static const or constexpr)")
+            why = _static_local_error(tokens, k)
+            if why:
+                errs.append(f"{t.line}: {why}")
     return errs
+
+
+def _static_local_error(tokens: list[cxx.Token], k: int) -> str:
+    """'' for a static local that can never change: constexpr, or const with only literals or a
+    braced list and no pointer that is itself non-const."""
+    prev, nxt = _sig_neighbors(tokens, k)
+    quals = {x.text for x in (prev, nxt) if x is not None}
+    if "constexpr" in quals:
+        return ""
+    if "const" not in quals:
+        return "no static locals (use static const or constexpr)"
+    decl: list[str] = []
+    depth = 0
+    for x in tokens[k + 1 :]:
+        if x.kind in ("comment", "pp"):
+            continue
+        if x.text in ("(", "[", "{"):
+            depth += 1
+        elif x.text in (")", "]", "}"):
+            depth -= 1
+        if depth < 0 or (depth == 0 and x.text == ";"):
+            break
+        decl.append(x.text)
+    at = next((i for i, s in enumerate(decl) if s in ("=", "{")), len(decl))
+    head = decl[:at]
+    if any(s == "*" and (i + 1 == len(head) or head[i + 1] != "const") for i, s in enumerate(head)):
+        return "a static const pointer must itself be const (* const), or use constexpr"
+    if "(" in decl:
+        return "a static const may hold only literals or a braced list; use constexpr to compute it"
+    return ""
 
 
 def binding_rule(base: str, head: str, added) -> list[str]:
@@ -1546,14 +1614,20 @@ def g6_fake(ctx: Ctx) -> Result:
         ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
     )
     test_new = "\n".join(t for _, t in test_added)
+    asserted = " ".join(
+        re.findall(r"\b(?:EXPECT|ASSERT)_[A-Z_]+\s*\(([^;]*)", cxx.strip_comments(test_new))
+    )
     for name in sorted(set(head_rows) - set(base_rows)):
         uses = len(re.findall(rf"\bk{name}\b", cxx.strip_comments(head)))
         if uses != 1:
             r.errors.append(
                 f"k{name}: a new reading is used by exactly one fake member ({uses} uses)"
             )
-        if not re.search(rf"\bGpu0::{name}\b", test_new):
-            r.errors.append(f"{name}: a new reading must be asserted by a new test (Gpu0::{name})")
+        if not re.search(rf"\bGpu0\s*::\s*{name}\b", asserted):  # strip_comments spaces tokens
+            r.errors.append(
+                f"{name}: a new reading must be asserted by a new test "
+                f"(Gpu0::{name} inside an EXPECT_ or ASSERT_)"
+            )
     shared = {
         n for n in head_rows if sum(1 for b in members.values() if re.search(rf"\bk{n}\b", b)) >= 2
     }
@@ -1869,6 +1943,8 @@ def g10_tests(ctx: Ctx) -> Result:
         if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") != "profiler"
     ]
     if not amd:
+        if not tests:
+            r.notes.append("no new test: no amd-smi field was implemented")
         return r
     if not tests:
         r.errors.append("an implemented amd-smi field needs a new TEST in test_field_values.cc")
@@ -1934,8 +2010,10 @@ TEST(DmeSyncProbe, ExistingFields) {
   const size_t n = sizeof(kFields) / sizeof(kFields[0]);
   const char* delay = getenv("DMESYNC_DELAY_MS");
   if (delay != nullptr) usleep(static_cast<useconds_t>(atoi(delay)) * 1000);
-  // Fakes: 4 GPUs, 8 GPUs, 2 GPUs of 4 partitions, and 4 GPUs whose GPU metrics fail. Each is
-  // also read one entity past its last one.
+  // Fakes: 4 GPUs, 8 GPUs, 2 GPUs of 4 partitions, 1 GPU of 8 partitions; 2 GPUs whose every
+  // call returns "not available" values, succeeds without writing its outputs, or fails; 4 GPUs
+  // whose GPU metrics fail. Each is also read one entity past its last one. The new fields come
+  // first in kFields, so what reading them leaves behind shows in the existing fields' reads.
   struct Config {
     const char* tag;
     Knobs knobs;
@@ -1945,11 +2023,17 @@ TEST(DmeSyncProbe, ExistingFields) {
       {"G4", {{"RDC_FAKE_GPUS", "4"}}, {0, 1, 2, 3, 4}},
       {"G8", {{"RDC_FAKE_GPUS", "8"}}, {0, 1, 2, 3, 4, 5, 6, 7, 8}},
       {"P4", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_PARTITIONS", "4"}}, {0, 1, 2}},
+      {"P8", {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "8"}}, {0, 1}},
+      {"SE", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_SENTINEL", "@APIS@"}}, {0, 1, 2}},
+      {"UF", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_UNFILLED", "@APIS@"}}, {0, 1, 2}},
+      // Last: a failed GPU metrics read turns the bulk fetch off for the rest of the process.
       {"MF", {{"RDC_FAKE_GPUS", "4"}, {"RDC_FAKE_FAIL", "amdsmi_get_gpu_metrics_info"}}, {0, 1, 2, 3, 4}},
+      {"FA", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_FAIL", "@APIS@"}}, {0, 1, 2}},
   };
   for (uint32_t gpu = 0; gpu < 2; ++gpu) {
     for (uint32_t inst = 0; inst < 5; ++inst) configs[2].entities.push_back(partition(gpu, inst));
   }
+  for (uint32_t inst = 0; inst < 9; ++inst) configs[3].entities.push_back(partition(0, inst));
   for (const Config& config : configs) {
     with_fake(config.knobs, [&](RdcMetricFetcherImpl& fetcher) {
       std::vector<rdc_gpu_field_t> bulk;
@@ -1986,10 +2070,31 @@ TEST(DmeSyncProbe, ExistingFields) {
 PROBE_ROW = re.compile(r"^DMESYNC (\S+) (\d+) (\S+) (-?\d+) (-?\d+) (-?\d+) (\S+)$", re.MULTILINE)
 
 
-def probe_test(names: list[str]) -> str:
-    return PROBE_TEST.replace("@FIELDS@", ", ".join(names)).replace(
-        "@NAMES@", ", ".join(f'"{n}"' for n in names)
+def probe_test(names: list[str], new: list[tuple[str, int]] = (), apis: list[str] = ()) -> str:
+    """The probe for the existing fields `names`, reading the `new` (name, value) fields first;
+    a new field's rows are named "+NAME" and never compared. `apis` are the getters the
+    sentinel, unfilled and failing fakes apply to."""
+    fields = [f"static_cast<rdc_field_t>({v})" for _, v in new] + list(names)
+    labels = [f'"+{n}"' for n, _ in new] + [f'"{n}"' for n in names]
+    return (
+        PROBE_TEST.replace("@FIELDS@", ", ".join(fields))
+        .replace("@NAMES@", ", ".join(labels))
+        .replace("@APIS@", ",".join(apis) or "none")
     )
+
+
+def probe_apis(ctx: Ctx) -> list[str]:
+    """The amd-smi getters the base fetcher calls, without those that find the GPUs (SmiUtils.cc
+    calls them: failing them leaves no GPU, so every read would fail the same way)."""
+    toks = cxx.tokenize(ctx.text("base", c.FETCHER) or "")
+    esmi = esmi_lines(toks)
+    calls = {
+        t.text
+        for t in toks
+        if t.kind == "id" and t.text.startswith("amdsmi_get_") and t.line not in esmi
+    }
+    finders = ctx.text("base", f"{c.RDC}/rdc_libs/rdc/src/SmiUtils.cc") or ""
+    return sorted(calls - set(re.findall(r"\bamdsmi_get_\w+", finders)))
 
 
 def probe_rows(log: str) -> dict[tuple[str, str, str], tuple[str, str, str, str]]:
@@ -2037,7 +2142,8 @@ def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
     changed = [
         key
         for key, before in sorted(rows["base1"].items())
-        if read_changed(before, rows["base2"].get(key), rows["head"].get(key))
+        if not key[1].startswith("+")
+        and read_changed(before, rows["base2"].get(key), rows["head"].get(key))
     ]
     return changed, ""
 
@@ -2051,7 +2157,14 @@ def g11_existing(ctx: Ctx) -> Result:
     if not {c.FETCHER, c.FAKE, c.FAKE_VALUES} & set(ctx.changed()):
         return r
     names = [n for n, _ in enum_entries(ctx.text("base", c.HEADER) or "")]
-    probe = probe_test(names)
+    known = set(names)
+    values = binding_fields(ctx.text("head", c.BINDING) or "") or {}  # G4 checked them
+    new = [
+        (n, values[n])
+        for n, _ in enum_entries(ctx.text("head", c.HEADER) or "")
+        if n not in known and n in values
+    ]
+    probe = probe_test(names, new, probe_apis(ctx))
     changed, problem = _probe_diffs(ctx.runner.field_probe(probe))
     if changed or problem:
         # Once more: only what both runs show counts (async reads can be late on a busy runner).
@@ -2135,6 +2248,8 @@ def validate(
             continue
         try:
             res = fn()
+        except c.SandboxError:
+            raise
         except c.StepError as e:
             res = Result(errors=[str(e)])
         except Exception as e:  # noqa: BLE001 - a malformed file: the gate fails, the run goes on
