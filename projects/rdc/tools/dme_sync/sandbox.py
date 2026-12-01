@@ -233,22 +233,27 @@ def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
             raise c.SandboxError(f"{len(left)} entries of uid {uid} survive the cleanup of {root}")
 
 
-def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> list[str]:
+def loose_entries(roots: list[str], uids: set[int], limit: int = 3_000_000) -> list[str]:
     """Entries under roots that a confined user could change: owned by one of uids, or writable
-    by everyone (a sticky directory excepted). Symlinks are not followed."""
+    by everyone (a sticky directory excepted). Symlinks are not followed; a root that is not a
+    directory is checked itself."""
     problems: list[str] = []
 
     def unreadable(e: OSError) -> None:
         if not isinstance(e, FileNotFoundError):
             problems.append(f"{e.filename}: cannot be checked ({e.strerror})")
 
+    def entries(root: str):
+        yield root
+        if os.path.isdir(root):
+            for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
+                for name in dirnames + filenames:
+                    yield os.path.join(dirpath, name)
+
     for root in roots:
-        paths = [root]
-        for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
-            paths += [os.path.join(dirpath, n) for n in dirnames + filenames]
-            if len(paths) > limit:
+        for count, path in enumerate(entries(root), 1):
+            if count > limit:
                 return problems + [f"more than {limit} entries under {root}; not all checked"]
-        for path in paths:
             try:
                 st = os.lstat(path)
             except OSError:
@@ -426,6 +431,35 @@ print(json.dumps(out))
 """
 
 
+def swap_parents(paths: list[str], uids: set[int]) -> set[str]:
+    """The parents of paths whose writer could swap the child: every parent, except a sticky
+    one where neither the parent nor the child belongs to a uid (the run directory in /tmp)."""
+    found: set[str] = set()
+    for path in paths:
+        chain = [Path(path), *Path(path).parents]
+        for child, parent in zip(chain, chain[1:]):
+            try:
+                pst, cst = os.lstat(parent), os.lstat(child)
+            except OSError:
+                found.add(str(parent))
+                continue
+            if not (pst.st_mode & stat.S_ISVTX and uids.isdisjoint({pst.st_uid, cst.st_uid})):
+                found.add(str(parent))
+    return found
+
+
+def owned_by(paths: list[str], uids: set[int]) -> list[str]:
+    """Paths (links not followed) that belong to one of uids: the owner can chmod and write."""
+    found = []
+    for path in paths:
+        try:
+            if os.lstat(path).st_uid in uids:
+                found.append(f"{path} belongs to a confined user")
+        except OSError:
+            continue
+    return found
+
+
 def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) -> list[str]:
     """Problems found (empty = the confinement holds)."""
     problems = []
@@ -447,10 +481,11 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
         if os.environ.get(k)
     ]
     trusted += [str(run_dir), str(run_dir / "base"), str(run_dir / "tools"), str(run_dir / "dme")]
-    # Where later root steps read code or commands from: the command files' directory, the
-    # actions, the tool cache and the externals, the job's home and the workspace.
+    # Where later root steps read code or commands from: this step's command files (their
+    # directory keeps every earlier step's files, so it gets the write probe as their parent),
+    # the actions, the tool cache and the externals, the job's home and the workspace.
     roots = [
-        os.path.dirname(os.environ[k])
+        os.environ[k]
         for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
         if os.environ.get(k)
     ]
@@ -488,9 +523,14 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     trusted += roots + sorted(set(cache)) + sorted(set(run_from))
     if os.path.isdir(actions):
         trusted.append(actions)
-    # Whoever can write a walked directory's parent can swap the directory.
-    trusted += sorted({str(p) for r in roots for p in Path(r).parents} - set(trusted))
-    problems += loose_entries(roots, set(USERS.values()))
+    # The job's layout: a missing one means the walk below checks nothing.
+    for need in (f"{actions}/actions/checkout", "/__e"):
+        if not os.path.isdir(need):
+            problems.append(f"{need} is missing: the runner's layout changed")
+    uids = set(USERS.values())
+    trusted += sorted(swap_parents(trusted, uids) - set(trusted))
+    problems += owned_by(trusted, uids)
+    problems += loose_entries(roots, uids)
     problems += sticky_problems(TMP_ROOTS)
     for name, uid in USERS.items():
         rc, out, _ = run_as(

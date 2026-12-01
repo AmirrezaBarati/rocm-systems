@@ -50,7 +50,8 @@ reference appears in the editable files (Grep for it). Kinds and examples:
 - a violation counter (`amdsmi_get_violation_status`, XCC 0): `RDC_HEALTH_GFX_CLK_LMT_PWR_PCT`
 - a rocprofiler counter: `RDC_FI_PROF_ACTIVE_CYCLES`. Only when the counter string is already in
   `temp_field_map_k` in `RdcRocpBase.cc` (`FETCH_SIZE`, `WRITE_SIZE`, `TOTAL_16_OPS`, ...); add a new
-  raw field, never an EVAL field. Otherwise the metric is `missing`.
+  raw field, never an EVAL field, and say in its description and the mapping note that it is a
+  total over RDC's 100 ms window, not DME's. Otherwise the metric is `missing`.
 
 Rules:
 

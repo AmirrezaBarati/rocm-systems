@@ -146,7 +146,7 @@ To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
 | `all_missing` | Every metric stays `missing`: the agent found no way to serve any of them. Nothing to publish. | Read the reasons in the tracking issue; the run tries again after 28 days. |
 | `gates_failed` | The change failed the gates in every round the run had time and budget for. | The tracking issue lists the last errors. |
 | `gateway_error` | The gateway refused or did not answer (in the preflight, or in every round). | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
-| `sandbox_error` | The job could not set up its sandbox or its trees: the self-test found something the agent users could change or read, or the base's tests do not build. | The run's notes name it; fix the runner or the tools. |
+| `sandbox_error` | The job could not set up or keep its sandbox: the self-test found something the agent users could change or read, the base's tests do not build, or a confined user's process or file outlived its step. | The run's notes name it; fix the runner or the tools. |
 | `agent_failed` | The CLI or the driver failed. | Read the agent job's log. |
 | `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force`. |
 
@@ -210,7 +210,8 @@ gateway key.
   Both have no capabilities and no supplementary groups.
 - A self-test proves that neither user can do any of these: read the proxy's
   environment, read the token or the proxy's state, reach the Docker socket,
-  or write the runner's command files and the job's work directories.
+  or write or own the runner's command files, the job's work directories, or
+  their parents.
 - Every process of those users has limits: 512 processes, 256 MB per file,
   CPU time, and 8 GB of memory for gate steps. The process limit counts per
   uid on the host, so other containers on the runner that use those uids share
@@ -281,7 +282,9 @@ like any other RDC change.
   how much they can use the gateway.
 - **G11 samples; it does not prove.** A change that only costs time (an extra
   amd-smi call), or that shows only at a GPU or partition index of 9 or more,
-  after more than two reads of a field, or more than 1.5 s into a run, passes
-  it. The PR's diff shows it to the reviewer.
+  after more than two reads of a field, more than 1.5 s into a run, or at
+  values the fakes never produce, passes it. The PR's diff shows it to the
+  reviewer.
 - **Agent code run by the gates can fill the runner's disk** while it runs
-  (180 s at most, 256 MB per file); its directory is deleted afterwards.
+  (up to 240 s per step and 15 minutes of gates per round, 256 MB per file);
+  what it leaves is deleted after each step.

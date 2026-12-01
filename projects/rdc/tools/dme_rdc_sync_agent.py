@@ -22,6 +22,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -323,7 +324,8 @@ def cmd_publish(args) -> int:
             )
             plan.job_summary([f"Draft PR prepared: {title} ({len(files)} files)"])
     else:
-        at = str((summary or {}).get("generated") or "")[:10] or publish.today()
+        at = str((summary or {}).get("generated") or "")[:10]
+        at = at if re.fullmatch(r"\d{4}-\d{2}-\d{2}", at) else publish.today()
         body = publish.issue_body(outcome, summary, plan_data, run_url, publish_from or run_id, at)
         if c.secret_hits(body, allow=shas):
             raise c.StepError("the secret scan matched the issue text")

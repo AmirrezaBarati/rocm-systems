@@ -356,7 +356,7 @@ OUTCOME_TEXT = {
     "all_missing": "no RDC source was found for any of the metrics",
     "gates_failed": "the agent's change did not pass the checks",
     "gateway_error": "the LLM gateway did not answer",
-    "sandbox_error": "the agent sandbox failed its self-test",
+    "sandbox_error": "the agent's sandbox could not be set up or kept (its self-test, a base that does not build, or a process or file that outlived its step)",
     "agent_failed": "the agent job failed before it produced a result",
 }
 

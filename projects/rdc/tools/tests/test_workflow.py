@@ -89,6 +89,15 @@ def test_the_self_test_walks_every_action_the_agent_job_runs():
     assert used == {f"actions/{a}" for a in sandbox.ACTIONS}
 
 
+def test_the_plan_and_the_publish_read_the_same_auto_publish_variable():
+    for job in ("check", "publish"):
+        env = {
+            **JOBS[job].get("env", {}),
+            **{k: v for s in JOBS[job]["steps"] for k, v in (s.get("env") or {}).items()},
+        }
+        assert env.get("AUTO_PUBLISH") == "${{ vars.RDC_DME_SYNC_AUTO_PUBLISH }}", job
+
+
 def test_the_workflow_matches_the_tools_constants():
     from dme_sync import common as c
 

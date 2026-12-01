@@ -8,6 +8,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import subprocess
 import urllib.parse
 import zipfile
@@ -283,10 +284,15 @@ def bot_prs(repo: str, base: str, state: str) -> list[dict]:
     items: list[dict] = []
     for page in range(1, 11):
         query = urllib.parse.urlencode({"q": q, "per_page": 100, "page": page})
-        batch = gh_json(f"search/issues?{query}").get("items") or []
+        res = gh_json(f"search/issues?{query}")
+        if res.get("incomplete_results"):
+            raise c.StepError("the PR search returned incomplete results; try again")
+        batch = res.get("items") or []
         items += batch
         if len(batch) < 100:
             break
+    # The app opens other automation PRs too; this workflow's titles come from publish.pr_title.
+    items = [i for i in items if re.match(r"(feat|fix|chore)\(rdc\): ", str(i.get("title") or ""))]
     if state == "closed":
         items = [i for i in items if not (i.get("pull_request") or {}).get("merged_at")]
         items.sort(key=lambda i: i.get("closed_at") or "", reverse=True)

@@ -306,7 +306,14 @@ def test_bot_prs_finds_a_pr_beyond_the_first_page_of_the_list(fake_gh):
     set_responses(
         {
             f"repos/{REPO}/pulls?state=open": {"body": [bot_pr(1, ref="other/branch")]},
-            "search/issues": {"body": {"items": [{"number": 7}, {"number": 8}]}},
+            "search/issues": {
+                "body": {
+                    "items": [
+                        {"number": 7, "title": "feat(rdc): add the DME metric field RDC_FI_A"},
+                        {"number": 8, "title": "chore(rdc): update the DME metric mapping"},
+                    ]
+                }
+            },
             f"repos/{REPO}/pulls/7": {"body": bot_pr(7)},
             f"repos/{REPO}/pulls/8": {"body": bot_pr(8, base="users/x/elsewhere")},
         }
@@ -316,12 +323,40 @@ def test_bot_prs_finds_a_pr_beyond_the_first_page_of_the_list(fake_gh):
     assert "author%3Aapp%2Fsystems-assistant" in query and "is%3Aopen" in query
 
 
+def test_bot_prs_refuses_incomplete_search_results_and_skips_other_automation(fake_gh):
+    set_responses, calls = fake_gh
+    set_responses(
+        {
+            f"repos/{REPO}/pulls?state=open": {"body": []},
+            "search/issues": {"body": {"incomplete_results": True, "items": []}},
+        }
+    )
+    with pytest.raises(c.StepError, match="incomplete"):
+        plan.bot_prs(REPO, "develop", "open")
+    set_responses(
+        {
+            f"repos/{REPO}/pulls?state=open": {"body": []},
+            "search/issues": {
+                "body": {"items": [{"number": 3, "title": "Update TheRock reference to (abc)"}]}
+            },
+        }
+    )
+    assert plan.bot_prs(REPO, "develop", "open") == []
+    assert not any(p.endswith("/pulls/3") for _, p, _ in calls())
+
+
 def test_bot_prs_takes_the_newest_unmerged_closed_pr(fake_gh):
     set_responses, calls = fake_gh
+    title = "feat(rdc): add the DME metric field RDC_FI_A"
     items = [
-        {"number": 5, "closed_at": "2026-11-05", "pull_request": {"merged_at": None}},
-        {"number": 9, "closed_at": "2026-11-09", "pull_request": {"merged_at": "2026-11-09"}},
-        {"number": 6, "closed_at": "2026-11-06", "pull_request": {"merged_at": None}},
+        {"number": 5, "title": title, "closed_at": "2026-11-05", "pull_request": {}},
+        {
+            "number": 9,
+            "title": title,
+            "closed_at": "2026-11-09",
+            "pull_request": {"merged_at": "x"},
+        },
+        {"number": 6, "title": title, "closed_at": "2026-11-06", "pull_request": {}},
     ]
     set_responses(
         {

@@ -12,7 +12,7 @@ import s2
 from conftest import REPO, edit, needs_build
 
 from dme_sync import common as c
-from dme_sync import gates
+from dme_sync import cxx, gates
 
 SLUGS = list(s2.FIELDS)
 STATIC = ("G1", "G1b", "G2", "G5", "G6", "G8", "G9")
@@ -520,6 +520,69 @@ BAD = [
         "G1b",
     ),
     (
+        "a static const latching an argument",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const uint32_t first = gpu_index;\n      (void)first;\n",
+        "G1b",
+    ),
+    (
+        "a static const array of runtime ids",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const uint32_t seen[] = {gpu_index, field_id};\n      (void)seen;\n",
+        "G1b",
+    ),
+    (
+        "a static const reference to state",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const auto& cache = async_metrics_;\n      (void)cache;\n",
+        "G1b",
+    ),
+    (
+        "const_cast on a constant",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const int kSeen = 0;\n      const_cast<int&>(kSeen) = 1;\n",
+        "G1b",
+    ),
+    (
+        "an edit inside bulk_fetch_smi_fields",
+        "energy",
+        FETCHER,
+        "after",
+        "      value.field_value.ts = cur_time;\n",
+        "      (void)cur_time;\n",
+        "G1b",
+    ),
+    (
+        "a new reading named only in a streamed message",
+        "jpeg",
+        TEST,
+        "replace",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_GE(value.value.l_int, 0) << Gpu0::JPEG_BUSY_PCT;\n",
+        "G6",
+    ),
+    (
+        "a tautology naming the new reading",
+        "jpeg",
+        TEST,
+        "replace",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_EQ(true || value.value.l_int == Gpu0::JPEG_BUSY_PCT, true);\n",
+        "G6",
+    ),
+    (
         "a static const set from a call",
         "energy",
         FETCHER,
@@ -729,8 +792,15 @@ EXPECT = {
     "g_cfg swapped": "no swap/exchange",
     "g_cfg passed to a call": "g_cfg may only be read",
     "static only in a default argument": "must be static, inline",
-    "a new field added to the bulk set": "stays out of rdc_bulk_fields",
-    "a static const set from a call": "may hold only literals or a braced list",
+    "a new field added to the bulk set": "stay as they are",
+    "a static const latching an argument": "only literals and constants",
+    "a static const array of runtime ids": "only literals and constants",
+    "a static const reference to state": "no static const references",
+    "const_cast on a constant": "'const_cast' is not allowed",
+    "an edit inside bulk_fetch_smi_fields": "stay as they are",
+    "a new reading named only in a streamed message": "a new reading must be asserted",
+    "a tautology naming the new reading": "a new reading must be asserted",
+    "a static const set from a call": "only literals and constants",
     "a static const pointer that can be repointed": "pointer must itself be const",
     "an edit under ENABLE_ESMI_LIB": "not built by the gates",
     "a new reading named only in a comment": "a new reading must be asserted by a new test",
@@ -861,6 +931,16 @@ GOOD = [
         IN_FETCHER,
         "      static const uint32_t kScale[] = {1, 10, 100};\n"
         '      static const char* const kName = "x";\n      (void)kScale;\n      (void)kName;\n',
+    ),
+    (
+        "a static const table of pairs and constants",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        '      static const std::pair<int, const char*> kT[] = {{1, "a"}};\n'
+        "      static const uint64_t kGiB = 1024ULL * 1024 * 1024;\n"
+        "      (void)kT;\n      (void)kGiB;\n",
     ),
     (
         "a static constexpr computed",
@@ -1187,6 +1267,25 @@ def test_g5_needs_the_field_data_row(s2_cases, tmp_path):
     assert "RDC_FI_GPU_ENERGY: add its FLD_DESC_ENT row" in errors(res, "G5")
 
 
+def test_esmi_lines_follow_the_condition():
+    def lines(text):
+        return gates.esmi_lines(cxx.tokenize(text))
+
+    assert lines("#ifdef ENABLE_ESMI_LIB\na;\n#else\nb;\n#endif\n") == {1, 2, 3}
+    assert lines("#ifndef ENABLE_ESMI_LIB\na;\n#else\nb;\n#endif\n") == {3, 4, 5}
+    assert lines("#if defined(ENABLE_ESMI_LIB)\na;\n#endif  // ENABLE_ESMI_LIB\n") == {1, 2, 3}
+    assert lines("#if ENABLE_ESMI_LIB && X\na;\n#else\nb;\n#endif\n") == {1, 2, 3, 4, 5}
+    assert lines("#ifdef X\na;\n#endif\n") == set()
+
+
+def test_value_assertions_ignore_messages_and_tautologies():
+    code = (
+        "EXPECT_EQ(v, Gpu0::A * 2); EXPECT_GE(v, 0) << Gpu0::B; "
+        "EXPECT_EQ(true || v == Gpu0::C, true); ASSERT_NEAR(f(v), Gpu0::D, 0.5);"
+    )
+    assert gates.value_assertions(code) == ["v, Gpu0::A * 2", "f(v), Gpu0::D, 0.5"]
+
+
 def test_reflow_pairs_only_inside_one_changed_block():
     # The early } closes f; only the re-indented inner } of the same block is a reflow.
     base = "void f() {\n  A;\n  if (c) {\n    X;\n  }\n  Y;\n}\n"
@@ -1238,6 +1337,27 @@ def test_g11_catches_a_fetcher_edit_inside_an_existing_case(s2_cases, tmp_path):
     res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
     assert any(
         "reads of existing fields changed" in e and "RDC_FI_POWER_USAGE" in e
+        for e in errors(res, "G11")
+    ), res["G11"]
+
+
+@needs_build
+def test_g11_fails_the_calls_as_not_supported_too(s2_cases, tmp_path):
+    # The edge temperature falls back to the junction sensor only when amd-smi answers "not
+    # supported"; of the probe's configs, only NS takes that branch.
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        FETCHER,
+        "        sensor_type = AMDSMI_TEMPERATURE_TYPE_JUNCTION;\n        value->status =\n"
+        "            amdsmi_get_temp_metric(processor_handle, sensor_type, AMDSMI_TEMP_CURRENT, &i64);\n",
+        "        sensor_type = AMDSMI_TEMPERATURE_TYPE_JUNCTION;\n"
+        "        value->status = AMDSMI_STATUS_SUCCESS;\n        i64 = 1;\n",
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any(
+        "reads of existing fields changed" in e and "RDC_FI_GPU_TEMP" in e
         for e in errors(res, "G11")
     ), res["G11"]
 

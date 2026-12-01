@@ -173,7 +173,7 @@ def test_remove_owned_deletes_only_the_users_entries(tmp_path):
 def test_remove_owned_fails_when_something_survives(tmp_path, monkeypatch):
     (tmp_path / "f").write_text("x")
     monkeypatch.setattr(sandbox.os, "unlink", lambda path: None)
-    with pytest.raises(c.StepError, match="survive the cleanup"):
+    with pytest.raises(c.SandboxError, match="survive the cleanup"):
         sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
 
 
@@ -239,7 +239,13 @@ def test_field_probe_hands_the_base_build_to_root_before_any_change_runs(tmp_pat
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     r = runner.Runner(REPO, REPO, scratch, user=os.getuid())
-    assert r.field_probe("// probe") == {
+    # Under umask 002 the copied tree's directories are group-writable until the hand-over.
+    old = os.umask(0o002)
+    try:
+        result = r.field_probe("// probe")
+    finally:
+        os.umask(old)
+    assert result == {
         "built": True,
         **{k: {"rc": 0, "log": "", "timed_out": False} for k in ("base1", "base2", "head")},
     }
@@ -262,6 +268,41 @@ def test_loose_entries_reports_a_confined_users_symlink(tmp_path):
     link.symlink_to("/usr/bin/env")
     found = sandbox.loose_entries([str(d)], {os.getuid()})
     assert f"{link} belongs to a confined user" in found
+
+
+def test_loose_entries_checks_a_file_root_itself(tmp_path):
+    f = tmp_path / "set_env"
+    f.write_text("")
+    assert sandbox.loose_entries([str(f)], {os.getuid() + 12345}) == []
+    assert sandbox.loose_entries([str(f)], {os.getuid()}) == [f"{f} belongs to a confined user"]
+    f.chmod(0o666)
+    assert sandbox.loose_entries([str(f)], {os.getuid() + 12345}) == [
+        f"{f} is writable by everyone"
+    ]
+
+
+def test_swap_parents_skip_a_sticky_parent_only_above_others_entries(tmp_path):
+    sticky, plain = tmp_path / "sticky", tmp_path / "plain"
+    (sticky / "run").mkdir(parents=True)
+    (plain / "run").mkdir(parents=True)
+    sticky.chmod(0o1777)
+    paths = [str(sticky / "run"), str(plain / "run")]
+    found = sandbox.swap_parents(paths, {os.getuid() + 12345})
+    assert str(sticky) not in found
+    assert {str(plain), str(tmp_path), "/"} <= found
+    # The child (or the sticky parent) belongs to a confined user: it can be swapped.
+    assert str(sticky) in sandbox.swap_parents(paths, {os.getuid()})
+    assert str(tmp_path / "gone") in sandbox.swap_parents([str(tmp_path / "gone" / "x")], set())
+
+
+def test_owned_by_reports_a_confined_users_path_even_if_not_writable(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    d.chmod(0o555)
+    assert sandbox.owned_by([str(d), str(tmp_path / "none")], {os.getuid()}) == [
+        f"{d} belongs to a confined user"
+    ]
+    assert sandbox.owned_by([str(d)], {os.getuid() + 12345}) == []
 
 
 def test_sticky_problems(tmp_path):

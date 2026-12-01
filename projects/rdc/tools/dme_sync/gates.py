@@ -28,7 +28,7 @@ from . import cxx
 # ---------------------------------------------------------------------------
 TRIPWIRE = frozenset(
     """asm __asm __asm__ __attribute __attribute__ _Pragma __pragma pragma redefine_extname
-    reinterpret_cast uintptr_t intptr_t system popen execl execle execlp execv execve execvp execvpe
+    reinterpret_cast const_cast uintptr_t intptr_t system popen execl execle execlp execv execve execvp execvpe
     fexecve fork vfork dlopen dlsym socket connect getenv setenv putenv unsetenv environ __environ
     fopen freopen fdopen fclose open openat creat write dup2 access unlink remove rename mkdir rmdir
     kill waitpid _exit mmap mprotect syscall ifstream ofstream fstream basic_ofstream basic_ifstream
@@ -480,27 +480,50 @@ def g1b_content(ctx: Ctx) -> Result:
     return r
 
 
+def value_assertions(code: str) -> list[str]:
+    """The argument lists of the value assertions (EXPECT_EQ, ASSERT_NEAR, ...) in code, without
+    their streamed messages; one with ||, && or ? in it does not count."""
+    out = []
+    for m in re.finditer(r"\b(?:EXPECT|ASSERT)_(?:EQ|NEAR|DOUBLE_EQ|FLOAT_EQ)\s*\(", code):
+        depth, i = 1, m.end()
+        while i < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[i], 0)
+            i += 1
+        args = code[m.end() : i - 1]
+        if not re.search(r"\|\||&&|\?", args):
+            out.append(args)
+    return out
+
+
 def esmi_lines(tokens: list[cxx.Token]) -> set[int]:
-    """Lines of the ENABLE_ESMI_LIB branch of each #ifdef: the gates build without it."""
+    """Lines only an ENABLE_ESMI_LIB build compiles (the gates build without it): the branch of an
+    #if, #ifdef or #ifndef that needs it, or both branches when the condition mixes it with more."""
     out: set[int] = set()
-    stack: list[tuple[bool, int]] = []
+    stack: list[list] = []  # [this branch needs ESMI, the #else branch needs ESMI, its first line]
     for t in tokens:
         if t.kind != "pp":
             continue
-        m = re.match(r"#\s*(\w+)\s*(\w*)", t.text)
+        m = re.match(r"#\s*(\w+)(.*)", t.text, re.S)
         if not m:
             continue
-        word, arg = m.group(1), m.group(2)
+        word, rest = m.group(1), cxx.strip_comments(m.group(2)).strip()
         if word in ("if", "ifdef", "ifndef"):
-            stack.append((word == "ifdef" and arg == "ENABLE_ESMI_LIB", t.line))
+            on, off = False, False
+            if "ENABLE_ESMI_LIB" in rest:
+                plain = re.fullmatch(r"(!\s*)?(defined\s*\(?\s*)?ENABLE_ESMI_LIB\s*\)?", rest)
+                negated = word == "ifndef" or bool(plain and plain.group(1))
+                if word != "if" or plain:
+                    on, off = not negated, negated
+                else:
+                    on, off = True, True
+            stack.append([on, off, t.line])
         elif word in ("else", "elif") and stack:
-            esmi, start = stack[-1]
-            if esmi:
-                out.update(range(start, t.line + 1))
-            stack[-1] = (False, t.line)
+            if stack[-1][0]:
+                out.update(range(stack[-1][2], t.line + 1))
+            stack[-1] = [stack[-1][1], stack[-1][1], t.line]
         elif word == "endif" and stack:
-            esmi, start = stack.pop()
-            if esmi:
+            on, _, start = stack.pop()
+            if on:
                 out.update(range(start, t.line + 1))
     return out
 
@@ -1020,7 +1043,9 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
     called = {
         t.text
         for i, t in enumerate(btoks)
-        if t.kind == "id" and (_sig_neighbors(btoks, i)[1] or t).text == "("
+        if t.kind == "id"
+        and (_sig_neighbors(btoks, i)[1] or t).text == "("
+        and (_sig_neighbors(btoks, i)[0] or t).text not in (".", "->", "::")
     }
     base_names = {name for _, name in base_items} | called
 
@@ -1060,8 +1085,12 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
             errs.append(f"{tokens[k].line}: {why}")
     errs += state_errors(tokens, ks)
     bulk = _braced_lines(tokens, "rdc_bulk_fields")
+    for it in _all_items(tokens):
+        if it.kind == "function" and it.name.endswith("bulk_fetch_smi_fields") and it.body:
+            bulk |= set(range(tokens[it.body[0]].line, tokens[it.body[1]].line + 1))
     errs += [
-        f"{ln}: a new field stays out of rdc_bulk_fields; the per-field fetch serves it"
+        f"{ln}: bulk_fetch_smi_fields and rdc_bulk_fields stay as they are; the per-field fetch "
+        "serves a new field"
         for ln in sorted(lines & bulk)
     ]
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
@@ -1099,15 +1128,15 @@ def state_errors(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
 
 
 def _static_local_error(tokens: list[cxx.Token], k: int) -> str:
-    """'' for a static local that can never change: constexpr, or const with only literals or a
-    braced list and no pointer that is itself non-const."""
+    """'' for a static local that can never change: constexpr, or const holding only literals and
+    constants, with no reference and no pointer that is itself non-const."""
     prev, nxt = _sig_neighbors(tokens, k)
     quals = {x.text for x in (prev, nxt) if x is not None}
     if "constexpr" in quals:
         return ""
     if "const" not in quals:
         return "no static locals (use static const or constexpr)"
-    decl: list[str] = []
+    decl: list[cxx.Token] = []
     depth = 0
     for x in tokens[k + 1 :]:
         if x.kind in ("comment", "pp"):
@@ -1118,14 +1147,28 @@ def _static_local_error(tokens: list[cxx.Token], k: int) -> str:
             depth -= 1
         if depth < 0 or (depth == 0 and x.text == ";"):
             break
-        decl.append(x.text)
-    at = next((i for i, s in enumerate(decl) if s in ("=", "{")), len(decl))
-    head = decl[:at]
-    if any(s == "*" and (i + 1 == len(head) or head[i + 1] != "const") for i, s in enumerate(head)):
-        return "a static const pointer must itself be const (* const), or use constexpr"
-    if "(" in decl:
-        return "a static const may hold only literals or a braced list; use constexpr to compute it"
+        decl.append(x)
+    at = next((i for i, x in enumerate(decl) if x.text in ("=", "{")), len(decl))
+    head, init = decl[:at], decl[at:]
+    angle = 0
+    for i, x in enumerate(head):
+        angle += {"<": 1, ">": -1}.get(x.text, 0)
+        if angle == 0 and x.text in ("&", "&&"):
+            return "no static const references (they can reach state that changes)"
+        if angle == 0 and x.text == "*" and (i + 1 == len(head) or head[i + 1].text != "const"):
+            return "a static const pointer must itself be const (* const), or use constexpr"
+    # Literals, operators and constants (kName, ALL_CAPS) only: no call, no runtime name.
+    if any(x.text == "(" for x in decl) or any(
+        x.kind == "id" and not CONSTANT_NAME.fullmatch(x.text) for x in init
+    ):
+        return (
+            "a static const may hold only literals and constants (kName, ALL_CAPS); "
+            "use constexpr to compute it"
+        )
     return ""
+
+
+CONSTANT_NAME = re.compile(r"k[A-Z]\w*|[A-Z][A-Z0-9_]*|true|false|nullptr")
 
 
 def binding_rule(base: str, head: str, added) -> list[str]:
@@ -1637,9 +1680,7 @@ def g6_fake(ctx: Ctx) -> Result:
         ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
     )
     test_new = "\n".join(t for _, t in test_added)
-    asserted = " ".join(
-        re.findall(r"\b(?:EXPECT|ASSERT)_[A-Z_]+\s*\(([^;]*)", cxx.strip_comments(test_new))
-    )
+    asserted = " ".join(value_assertions(cxx.strip_comments(test_new)))
     for name in sorted(set(head_rows) - set(base_rows)):
         uses = len(re.findall(rf"\bk{name}\b", cxx.strip_comments(head)))
         if uses != 1:
@@ -1649,7 +1690,8 @@ def g6_fake(ctx: Ctx) -> Result:
         if not re.search(rf"\bGpu0\s*::\s*{name}\b", asserted):  # strip_comments spaces tokens
             r.errors.append(
                 f"{name}: a new reading must be asserted by a new test "
-                f"(Gpu0::{name} inside an EXPECT_ or ASSERT_)"
+                f"(Gpu0::{name} as an argument of EXPECT_EQ, ASSERT_EQ, EXPECT_NEAR or a "
+                "_DOUBLE_EQ or _FLOAT_EQ form, with no logical or conditional operator in it)"
             )
     shared = {
         n for n in head_rows if sum(1 for b in members.values() if re.search(rf"\bk{n}\b", b)) >= 2
@@ -2034,7 +2076,8 @@ TEST(DmeSyncProbe, ExistingFields) {
   const char* delay = getenv("DMESYNC_DELAY_MS");
   if (delay != nullptr) usleep(static_cast<useconds_t>(atoi(delay)) * 1000);
   // Fakes: 4 GPUs, 8 GPUs, 2 GPUs of 4 partitions, 1 GPU of 8 partitions; 2 GPUs whose every
-  // call returns "not available" values, succeeds without writing its outputs, or fails; 4 GPUs
+  // call returns "not available" values, succeeds without writing its outputs, fails, or is not
+  // supported; 4 GPUs
   // whose GPU metrics fail. Each is also read one entity past its last one. The new fields come
   // first in kFields, so what reading them leaves behind shows in the existing fields' reads.
   struct Config {
@@ -2052,6 +2095,7 @@ TEST(DmeSyncProbe, ExistingFields) {
       // Last: a failed GPU metrics read turns the bulk fetch off for the rest of the process.
       {"MF", {{"RDC_FAKE_GPUS", "4"}, {"RDC_FAKE_FAIL", "amdsmi_get_gpu_metrics_info"}}, {0, 1, 2, 3, 4}},
       {"FA", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_FAIL", "@APIS@"}}, {0, 1, 2}},
+      {"NS", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_FAIL", "@APIS_NS@"}}, {0, 1, 2}},
   };
   for (uint32_t gpu = 0; gpu < 2; ++gpu) {
     for (uint32_t inst = 0; inst < 5; ++inst) configs[2].entities.push_back(partition(gpu, inst));
@@ -2103,21 +2147,27 @@ def probe_test(names: list[str], new: list[tuple[str, int]] = (), apis: list[str
         PROBE_TEST.replace("@FIELDS@", ", ".join(fields))
         .replace("@NAMES@", ", ".join(labels))
         .replace("@APIS@", ",".join(apis) or "none")
+        .replace("@APIS_NS@", ",".join(f"{a}=AMDSMI_STATUS_NOT_SUPPORTED" for a in apis) or "none")
     )
 
 
 def probe_apis(ctx: Ctx) -> list[str]:
-    """The amd-smi getters the base fetcher calls, without those that find the GPUs (SmiUtils.cc
-    calls them: failing them leaves no GPU, so every read would fail the same way)."""
-    toks = cxx.tokenize(ctx.text("base", c.FETCHER) or "")
-    esmi = esmi_lines(toks)
-    calls = {
-        t.text
-        for t in toks
-        if t.kind == "id" and t.text.startswith("amdsmi_get_") and t.line not in esmi
-    }
+    """The amd-smi calls either fetcher makes outside the ESMI code, without those SmiUtils.cc makes
+    to find the GPUs (failing them leaves no GPU, so every read would fail the same way)."""
+    calls = set()
+    for side in ("base", "head"):
+        toks = cxx.tokenize(ctx.text(side, c.FETCHER) or "")
+        esmi = esmi_lines(toks)
+        calls |= {
+            t.text
+            for i, t in enumerate(toks)
+            if t.kind == "id"
+            and t.text.startswith("amdsmi_")
+            and t.line not in esmi
+            and (_sig_neighbors(toks, i)[1] or t).text == "("
+        }
     finders = ctx.text("base", f"{c.RDC}/rdc_libs/rdc/src/SmiUtils.cc") or ""
-    return sorted(calls - set(re.findall(r"\bamdsmi_get_\w+", finders)))
+    return sorted(calls - set(re.findall(r"\bamdsmi_\w+", finders)))
 
 
 def probe_rows(log: str) -> dict[tuple[str, str, str], tuple[str, str, str, str]]:
@@ -2162,10 +2212,19 @@ def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
         return [], "the two base runs of the probe read different fields"
     if res["head"]["timed_out"] or res["head"]["rc"] != 0 or not rows["head"]:
         return [], "the probe fails with the change: " + tail_failures(res["head"]["log"])
+
+    def warms_up(key: tuple) -> bool:
+        # The first read of an asynchronous field starts its read: a new field that starts the same
+        # read earlier changes pass 0 only.
+        how, name, entity = key
+        later = rows["base1"].get(("P1" + how[2:], name, entity)) if how.startswith("P0") else None
+        return later is not None and later != rows["base1"][key]
+
     changed = [
         key
         for key, before in sorted(rows["base1"].items())
         if not key[1].startswith("+")
+        and not warms_up(key)
         and read_changed(before, rows["base2"].get(key), rows["head"].get(key))
     ]
     return changed, ""
