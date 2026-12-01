@@ -255,6 +255,15 @@ class GpuAgent : public GpuAgentInt {
   void AssembleShader(const char* func_name, AssembleTarget assemble_target, void*& code_buf,
                       size_t& code_buf_size) const;
 
+  // @brief Whether a precompiled shader named func_name exists for this agent's ISA.
+  //
+  // Not every shader is built for every generation. Callers that can operate
+  // without a given shader must consult this before calling AssembleShader,
+  // which requires the shader to be present.
+  //
+  // @param [in] func_name Name of the shader, as passed to AssembleShader.
+  bool IsShaderAvailable(const char* func_name) const;
+
   // @brief Frees code object created by AssembleShader.
   //
   // @param [in] code_buf Code object buffer.
@@ -329,7 +338,7 @@ class GpuAgent : public GpuAgentInt {
   // same hive runs on the SDMA engine recommended for that peer, as DmaCopy does.
   hsa_status_t DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                            const hsa_amd_memory_copy_rect_ptr_t* dsts, const hsa_dim3_t* ranges,
-                           uint16_t num_rects, hsa_amd_copy_direction_t dir,
+                           uint32_t num_rects, hsa_amd_copy_direction_t dir,
                            std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
                            core::Agent* peer_agent = nullptr);
 
@@ -926,7 +935,7 @@ class GpuAgent : public GpuAgentInt {
       hsa_amd_memory_copy_op_type_t op,
       core::Signal& out_signal,
       std::vector<core::Signal*>& dep_signals,
-      uint16_t num_entries,
+      uint32_t num_entries,
       const void* const* src_list,
       void* const* dst_list,
       const hsa_agent_t* dst_agent_list,
