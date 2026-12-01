@@ -286,6 +286,7 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_ReservesExactlyOneWorkItemForTheNextRound) 
 // ===========================================================================
 
 TEST_F(EnqueueMicrotest, ScheduleP2p_SplitRound_QueuesTasksInWorkOrder) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
   {
     WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
     ASSERT_EQ(ncclSuccess, sc.schedule(512 * kBatch));
@@ -373,6 +374,7 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalPotentiallyWideDirectionsReserveSpli
   EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "the split round must wait for a fresh plan";
   EXPECT_EQ(317, sc.bp.p()->nWorkBatches);
 }
+
 
 TEST_F(EnqueueMicrotest, ScheduleP2p_EqualSizeMixedNetP2p_ReservesBothTiles) {
   // Both direct tasks have a 128-channel policy cap and equal sizes, but the send connector is

@@ -674,6 +674,7 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_ShmRecvWithoutProxyProgressStaysPerPeer) {
 }
 
 TEST_F(EnqueueMicrotest, AddP2pToPlan_SplitRound_RecordsEachWorkForTheProfiler) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
   // KernelCh steps are counted per work and channel: the two works of a split round need their own
   // pair ids, in emission order, and channel masks that reach past channel 63.
   WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
@@ -741,6 +742,7 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_P2pDisabledFallbackIsNotWidened) {
 }
 
 TEST_F(EnqueueMicrotest, AddP2pToPlan_MixedApiSelfTransfer_UsesOnePerPeerTile) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
   WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
   sc.send.root = 0;
   sc.recv.root = 0;

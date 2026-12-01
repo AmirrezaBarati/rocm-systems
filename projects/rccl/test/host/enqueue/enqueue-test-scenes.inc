@@ -280,6 +280,8 @@ struct WidenedP2pScene {
   std::vector<ncclKernelPlanner::Peer> plannerPeers = std::vector<ncclKernelPlanner::Peer>(kRanks);
   std::vector<ncclChannelPeer> channelPeers = std::vector<ncclChannelPeer>(kRanks);
   std::vector<ncclChannelPeer*> peerSlots = std::vector<ncclChannelPeer*>(kRanks);
+  std::vector<ncclChannelPeer> perChannelPeers;
+  std::vector<ncclChannelPeer*> perChannelSlots;
   std::vector<ncclPeerInfo> peerInfo = std::vector<ncclPeerInfo>(kRanks);
   std::vector<channelMasks> connectSend = std::vector<channelMasks>(kRanks * NCCL_MAX_CONNS);
   std::vector<channelMasks> connectRecv = std::vector<channelMasks>(kRanks * NCCL_MAX_CONNS);
@@ -332,6 +334,22 @@ struct WidenedP2pScene {
   }
   ~WidenedP2pScene() {
     for (int type = 0; type < ncclGroupTaskTypeNum; ++type) ncclGroupCommHead[type] = nullptr;
+  }
+
+  // Every channel shares channelPeers by default, so one connector edit applies to all of them.
+  // Preconnect marks connectors per channel (hasSeen), so p2pTaskAppend needs distinct ones.
+  void usePerChannelConnectors() {
+    perChannelPeers.assign(size_t(kP2pChannels) * kRanks, ncclChannelPeer{});
+    perChannelSlots.resize(size_t(kP2pChannels) * kRanks);
+    for (int ch = 0; ch < kP2pChannels; ++ch) {
+      for (int r = 0; r < kRanks; ++r) {
+        ncclChannelPeer& peer = perChannelPeers[size_t(ch) * kRanks + r];
+        peer.send[1].transportComm = &p2pTransport.send;
+        peer.recv[1].transportComm = &p2pTransport.recv;
+        perChannelSlots[size_t(ch) * kRanks + r] = &peer;
+      }
+      bp.c()->channels[ch].peers = &perChannelSlots[size_t(ch) * kRanks];
+    }
   }
 
   ncclResult_t append(ncclFunc_t func, int peer, size_t bytes) {
