@@ -222,14 +222,12 @@ def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> lis
     """Entries under roots that a confined user could change: owned by one of uids, or writable
     by everyone (a sticky directory excepted). Symlinks are not followed."""
     problems: list[str] = []
-    seen = 0
     for root in roots:
         paths = [root]
         for dirpath, dirnames, filenames in os.walk(root):
             paths += [os.path.join(dirpath, n) for n in dirnames + filenames]
-            if len(paths) + seen > limit:
+            if len(paths) > limit:
                 return problems + [f"more than {limit} entries under {root}; not all checked"]
-        seen += len(paths)
         for path in paths:
             try:
                 st = os.lstat(path)
@@ -422,22 +420,29 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
         for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
         if os.environ.get(k)
     ]
+    # Not the workspace: it holds what other jobs left, and this job's checkouts are deleted once
+    # copied into the run directory (the probe still checks that its top is not writable).
     roots += [
         p
         for p in (
             "/__w/_actions",
-            "/__t",
             "/__e",
             "/github/home",
             "/github/workflow",
-            os.environ.get("RUNNER_TOOL_CACHE", ""),
             os.environ.get("GITHUB_ACTION_PATH", ""),
-            os.environ.get("GITHUB_WORKSPACE", ""),
         )
         if p and os.path.isdir(p)
     ]
+    # The tool cache outlives the job and holds every tool the runner ever cached: walk only the
+    # Node.js this job uses, and probe the cache's top directory.
+    cache = [p for p in ("/__t", os.environ.get("RUNNER_TOOL_CACHE", "")) if p and os.path.isdir(p)]
+    node = shutil.which("node")
+    if node:
+        install = os.path.dirname(os.path.dirname(os.path.realpath(node)))
+        if any(install.startswith(p.rstrip("/") + "/") for p in cache):
+            roots.append(install)
     roots = sorted(set(roots))
-    trusted += roots
+    trusted += roots + sorted(set(cache))
     problems += loose_entries(roots, set(USERS.values()))
     for name, uid in USERS.items():
         rc, out, _ = run_as(

@@ -148,7 +148,15 @@ def test_loose_entries_finds_what_a_confined_user_could_change(tmp_path):
     assert sandbox.loose_entries([str(root)], {os.getuid()})[0].endswith(
         "belongs to a confined user"
     )
-    assert "not all checked" in sandbox.loose_entries([str(root)], set(), limit=2)[-1]
+    assert sandbox.loose_entries([str(root)], set(), limit=2) == [
+        f"more than 2 entries under {root}; not all checked"
+    ]
+    # The limit counts each root on its own.
+    other = tmp_path / "other"
+    other.mkdir()
+    assert sandbox.loose_entries([str(root / "a"), str(other)], set(), limit=3) == [
+        f"{loose} is writable by everyone"
+    ]
 
 
 def test_remove_owned_deletes_only_the_users_entries(tmp_path):
