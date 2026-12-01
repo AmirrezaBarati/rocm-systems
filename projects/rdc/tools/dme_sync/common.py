@@ -62,7 +62,7 @@ MAX_TEXT = 300
 
 DECISIONS = ("map", "implement", "missing", "skip", "remove")
 KINDS = ("direct", "gpu_metrics", "violation", "profiler")
-MODELS = ("Claude-Opus-5-5", "Claude-Opus-5", "Claude-Sonnet-5-5")
+MODELS = ("Claude-Opus-5-5", "Claude-Opus-5", "Claude-Sonnet-5-5", "Claude-Bogus-0")
 HAIKU = "Claude-Haiku-5-5"
 
 # Blocks of rdc_field_t a new field may extend (value ranges, inclusive). ECC

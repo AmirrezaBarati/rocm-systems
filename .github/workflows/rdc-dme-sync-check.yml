@@ -25,7 +25,7 @@ on:
       model:
         description: 'Gateway model'
         type: choice
-        options: [Claude-Opus-5-5, Claude-Opus-5, Claude-Sonnet-5-5]
+        options: [Claude-Opus-5-5, Claude-Opus-5, Claude-Sonnet-5-5, Claude-Bogus-0]
         default: Claude-Opus-5-5
       force:
         description: 'Run even if a skip rule applies (a closed PR or a recent tracking issue for this drift)'
