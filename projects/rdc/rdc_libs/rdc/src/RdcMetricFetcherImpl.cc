@@ -1047,6 +1047,20 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       RDC_LOG(RDC_ERROR, "AMDSMI: cannot get POWER_USAGE");
       return RDC_ST_NO_DATA;
     }
+    case RDC_FI_GPU_ENERGY: {
+      uint64_t energy_accumulator = 0;
+      float counter_resolution = 0;
+      uint64_t timestamp = 0;
+      value->status = amdsmi_get_energy_count(processor_handle, &energy_accumulator,
+                                              &counter_resolution, &timestamp);
+      value->type = INTEGER;
+      if (value->status == AMDSMI_STATUS_SUCCESS) {
+        // counter_resolution is in micro Joules per counter tick
+        value->value.l_int =
+            static_cast<int64_t>(static_cast<double>(energy_accumulator) * counter_resolution);
+      }
+      break;
+    }
     case RDC_FI_GPU_CLOCK:
     case RDC_FI_MEM_CLOCK: {
       amdsmi_clk_type_t clk_type = AMDSMI_CLK_TYPE_SYS;
