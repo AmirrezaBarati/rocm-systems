@@ -428,6 +428,32 @@ print(json.dumps(out))
 
 def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) -> list[str]:
     """Problems found (empty = the confinement holds)."""
+    import collections
+
+    diag = []
+    for top in (
+        "/github/home",
+        "/__w/_temp/_runner_file_commands",
+        "/__w/_temp",
+        "/__e",
+        "/__w/_actions",
+        "/__t",
+    ):
+        n, kids = 0, collections.Counter()
+        try:
+            st = os.lstat(top)
+            head = f"uid {st.st_uid} mode {oct(st.st_mode & 0o7777)}"
+        except OSError as e:
+            diag.append(f"{top}: {e.strerror}")
+            continue
+        for dp, dn, fn in os.walk(top):
+            n += len(dn) + len(fn)
+            kids[os.path.relpath(dp, top).split(os.sep)[0]] += len(dn) + len(fn)
+            if n > 3_000_000:
+                break
+        diag.append(f"{top} ({head}): {n} entries; most: {kids.most_common(4)}")
+    print("\n".join("DIAG " + d for d in diag), flush=True)
+    return ["diagnostic stop"] + diag
     problems = []
     # Positive control: the pid is the proxy daemon and its environ exists (the daemon is not
     # dumpable, so not even root can read that file without CAP_SYS_PTRACE).
