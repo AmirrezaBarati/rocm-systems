@@ -267,9 +267,11 @@ jobs:
             dpkg -s "$p" > /dev/null 2>&1 || need="$need $p"
           done
           if [ -n "$need" ]; then
-            apt-get update -qq > /dev/null
+            # The lab's route to the Ubuntu mirrors drops for minutes at a time: retry.
+            apt-get -o Acquire::Retries=6 update -qq > /dev/null
             # shellcheck disable=SC2086
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $need > /dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=6 install -y -qq \
+              --no-install-recommends $need > /dev/null
           fi
 
       - name: Checkout the target
