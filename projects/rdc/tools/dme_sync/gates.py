@@ -1881,38 +1881,43 @@ TEST(DmeSyncProbe, ExistingFields) {
   static const char* const kNames[] = {@NAMES@};
   const char* delay = getenv("DMESYNC_DELAY_MS");
   if (delay != nullptr) usleep(static_cast<useconds_t>(atoi(delay)) * 1000);
-  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {
-    const size_t n = sizeof(kFields) / sizeof(kFields[0]);
-    std::vector<rdc_gpu_field_t> bulk;
-    // Two passes: the first starts the asynchronous reads (PCIe throughput, ...), the second
-    // prints what every field answers once they are done.
-    for (int pass = 0; pass < 2; ++pass) {
-      if (pass == 1) usleep(200 * 1000);
-      for (uint32_t gpu = 0; gpu < 5; ++gpu) {
-        for (size_t i = 0; i < n; ++i) {
-          rdc_field_value v;
-          memset(&v, 0, sizeof(v));
-          const rdc_status_t st = fetcher.fetch_smi_field(gpu, kFields[i], &v);
-          if (pass == 1) {
-            dmesync_print("ONE", gpu, kNames[i], st, v);
-            bulk.push_back({gpu, kFields[i]});
+  // The default fake (4 GPUs) and one with 8, each also read at one index past the last GPU.
+  const std::pair<const char*, uint32_t> configs[] = {{"4", 5}, {"8", 9}};
+  for (const auto& config : configs) {
+    const uint32_t gpus = config.second;
+    const std::string tag = std::string("G") + config.first;
+    with_fake({{"RDC_FAKE_GPUS", config.first}}, [&](RdcMetricFetcherImpl& fetcher) {
+      const size_t n = sizeof(kFields) / sizeof(kFields[0]);
+      std::vector<rdc_gpu_field_t> bulk;
+      // Two passes: the first starts the asynchronous reads (PCIe throughput, ...), the second
+      // prints what every field answers once they are done.
+      for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) usleep(200 * 1000);
+        for (uint32_t gpu = 0; gpu < gpus; ++gpu) {
+          for (size_t i = 0; i < n; ++i) {
+            rdc_field_value v;
+            memset(&v, 0, sizeof(v));
+            const rdc_status_t st = fetcher.fetch_smi_field(gpu, kFields[i], &v);
+            if (pass == 1) {
+              dmesync_print((tag + "ONE").c_str(), gpu, kNames[i], st, v);
+              bulk.push_back({gpu, kFields[i]});
+            }
           }
         }
       }
-    }
-    std::vector<rdc_gpu_field_value_t> out;
-    const rdc_status_t st = fetcher.bulk_fetch_smi_fields(bulk.data(), static_cast<uint32_t>(bulk.size()), out);
-    printf("DMESYNC BULKSTATUS 0 - %d 0 -1 %zu\n", static_cast<int>(st), out.size());
-    for (size_t j = 0; j < out.size(); ++j) {
-      const char* name = "?";
-      for (size_t i = 0; i < n; ++i) {
-        if (kFields[i] == out[j].field_value.field_id) name = kNames[i];
+      std::vector<rdc_gpu_field_value_t> out;
+      const rdc_status_t st = fetcher.bulk_fetch_smi_fields(bulk.data(), static_cast<uint32_t>(bulk.size()), out);
+      printf("DMESYNC %sBULKSTATUS 0 - %d 0 -1 %zu\n", tag.c_str(), static_cast<int>(st), out.size());
+      for (size_t j = 0; j < out.size(); ++j) {
+        const char* name = "?";
+        for (size_t i = 0; i < n; ++i) {
+          if (kFields[i] == out[j].field_value.field_id) name = kNames[i];
+        }
+        const std::string how = tag + "BULK" + std::to_string(j);
+        dmesync_print(how.c_str(), out[j].gpu_index, name, RDC_ST_OK, out[j].field_value);
       }
-      char how[32];
-      snprintf(how, sizeof(how), "BULK%zu", j);
-      dmesync_print(how, out[j].gpu_index, name, RDC_ST_OK, out[j].field_value);
-    }
-  });
+    });
+  }
 }
 """
 PROBE_ROW = re.compile(r"^DMESYNC (\S+) (\S+) (\S+) (-?\d+) (-?\d+) (-?\d+) (\S+)$", re.MULTILINE)
