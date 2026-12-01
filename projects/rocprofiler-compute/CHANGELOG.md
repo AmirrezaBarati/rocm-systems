@@ -13,7 +13,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
 * Added JAX to experimental ML API tracing.
-  * Profile with `--experimental --trace-ml-api jax`.
+  * Profile with `--experimental --trace-ml-api jax`. With no values, `--trace-ml-api` now traces `torch`, `triton`, and `jax`.
   * Analyze with `--list-operators jax` / `--operator jax:PATTERN`.
 
 ### Changed
