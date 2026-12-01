@@ -15,8 +15,8 @@ import re
 from dataclasses import dataclass, field
 
 PUNCT = sorted(
-    """... ->* <<= >>= <=> :: -> ++ -- << >> <= >= == != && || += -= *= /= %= &= |= ^= ## .*
-    { } [ ] ( ) ; : , . ? ~ ! + - * / % ^ & | = < > #""".split(),
+    """... ->* <<= >>= <=> %:%: :: -> ++ -- << >> <= >= == != && || += -= *= /= %= &= |= ^= ## .*
+    <% %> <: :> %: { } [ ] ( ) ; : , . ? ~ ! + - * / % ^ & | = < > #""".split(),
     key=len,
     reverse=True,
 )
@@ -89,18 +89,19 @@ def tokenize(src: str) -> list[Token]:
             add("pp", i, end)
             i = end
             continue
-        at_line_start = False
         if src.startswith("//", i):
             end = _skip_spliced_line(src, i)
             add("comment", i, end)
             i = end
             continue
         if src.startswith("/*", i):
+            # A comment is one space to the compiler: a # after it still starts a directive.
             end = src.find("*/", i + 2)
             end = n if end < 0 else end + 2
             add("comment", i, end)
             i = end
             continue
+        at_line_start = False
         m = IDENT_RE.match(src, i)
         if m:
             word = m.group(0)
@@ -136,6 +137,10 @@ def tokenize(src: str) -> list[Token]:
             add("str" if c == '"' else "chr", i, end)
             i = end
             continue
+        if src.startswith("<::", i) and src[i + 3 : i + 4] not in (":", ">"):
+            add("punct", i, i + 1)  # C++11: <:: is < followed by ::, not the digraph <:
+            i += 1
+            continue
         for p in PUNCT:
             if src.startswith(p, i):
                 add("punct", i, i + len(p))
@@ -168,10 +173,6 @@ def _raw_string_end(src: str, i: int) -> int:
     delim = src[i + 1 : paren]
     end = src.find(")" + delim + '"', paren)
     return len(src) if end < 0 else end + len(delim) + 2
-
-
-def significant(tokens: list[Token]) -> list[int]:
-    return [k for k, t in enumerate(tokens) if t.kind not in ("comment", "pp")]
 
 
 def matching(tokens: list[Token], k: int) -> int:

@@ -43,8 +43,8 @@ def test_target_canary_holds_here_and_fails_without_the_knob_check(tmp_path):
     edit(
         root,
         s2.UNIT_TEST,
-        '    ASSERT_TRUE(is_knob(knob.first)) << "with_fake: not a fake knob: " << knob.first;\n',
-        "    (void)knob;\n",
+        "ASSERT_TRUE(is_knob(knob.first))",
+        "ASSERT_TRUE(true || is_knob(knob.first))",
     )
     ok, note = make_runner(root, tmp_path).canary()
     assert not ok and note

@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import common as c
@@ -52,6 +53,7 @@ class Runner:
         self.scratch_root = scratch_root
         self.user = user
         self.step_timeout = step_timeout
+        self.deadline: float | None = None  # time.monotonic() by which all gate steps end
 
     # -- plumbing ---------------------------------------------------------
     def _step_dir(self, sides: tuple[str, ...]) -> Path:
@@ -83,6 +85,11 @@ class Runner:
         cap: int = OUT_CAP,
     ) -> tuple[int, str, bool]:
         timeout = timeout or self.step_timeout
+        if self.deadline is not None:
+            left = int(self.deadline - time.monotonic())
+            if left <= 0:
+                raise c.StepError("the gates ran out of time (15 minutes per round)")
+            timeout = min(timeout, left)
         env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(cwd), **(env or {})}
         if self.user is not None:
             from . import sandbox
@@ -160,13 +167,19 @@ class Runner:
             self._done(d)
 
     def _symbols(self, cwd: Path, obj: str) -> dict:
-        rc, nm_out, _ = self.exec(
+        rc, nm_out, timed_out = self.exec(
             ["nm", "-u", "--format=just-symbols", obj], cwd=cwd, timeout=60, cap=SYMBOL_CAP
         )
-        undefined = (
-            sorted({ln.strip() for ln in nm_out.splitlines() if ln.strip()}) if rc == 0 else []
+        if rc != 0 or timed_out or len(nm_out.encode()) >= SYMBOL_CAP:
+            raise c.StepError("nm failed, so the symbol check cannot run")
+        undefined = sorted({ln.strip() for ln in nm_out.splitlines() if ln.strip()})
+        rc, rel_out, timed_out = self.exec(
+            ["readelf", "-rW", obj], cwd=cwd, timeout=60, cap=SYMBOL_CAP
         )
-        rc, rel_out, _ = self.exec(["readelf", "-rW", obj], cwd=cwd, timeout=60, cap=SYMBOL_CAP)
+        if rc != 0 or timed_out or len(rel_out.encode()) >= SYMBOL_CAP:
+            raise c.StepError(
+                "readelf failed or its output was cut, so the symbol check cannot run"
+            )
         names = set(undefined)
         for m in re.finditer(
             r"^Relocation section '\.rela\.text(?:\.startup|\.unlikely|\.hot)?\.([^']+)'",

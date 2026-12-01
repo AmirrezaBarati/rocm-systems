@@ -101,7 +101,8 @@ bool is_knob(const std::string& name) {
 // own, not one the test had before, makes it exit 1.
 void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl&)>& body) {
   for (const auto& knob : knobs) {
-    ASSERT_TRUE(is_knob(knob.first)) << "with_fake: not a fake knob: " << knob.first;
+    ASSERT_TRUE(is_knob(knob.first))
+        << "with_fake: not a fake knob (add it to kKnobs): " << knob.first;
   }
   const ::testing::TestResult& result =
       *::testing::UnitTest::GetInstance()->current_test_info()->result();

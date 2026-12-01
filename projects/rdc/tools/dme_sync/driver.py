@@ -378,6 +378,7 @@ def run(
     dme_sha: str,
     dry_run: bool,
     held: bool,
+    job_start: float | None = None,
 ) -> dict:
     sandbox.become_subreaper()
     sandbox.ensure_users()
@@ -390,6 +391,8 @@ def run(
     if not layout.canon.exists():
         shutil.copytree(layout.base, layout.canon, symlinks=True)
     state = State(held=held)
+    if job_start:  # the deadline counts from the job's start, not this step's
+        state.started -= max(0.0, time.time() - job_start)
     summary = {
         "outcome": "agent_failed",
         "held": held,
@@ -472,20 +475,32 @@ def run(
         if cap_hit():
             state.notes.append(f"round {k}: the proxy request cap was reached")
         state.session = res.get("session_id") or state.session
-        state.turns += int(res.get("num_turns") or 0)
-        if res.get("total_cost_usd"):
+        turns, cost = res.get("num_turns"), res.get("total_cost_usd")
+        state.turns += turns if isinstance(turns, int) and turns > 0 else 0
+        if isinstance(cost, (int, float)) and cost > 0:
             state.cost_known = True
-            state.spent += float(res["total_cost_usd"])
+            state.spent += float(cost)
+        log = {
+            "round": k,
+            "requests": state.requests[-1],
+            "turns": turns if isinstance(turns, int) else 0,
+        }
+        log["end"] = c.sanitize(
+            res.get("subtype") or ("timed out" if res.get("timed_out") else ""), 40
+        )
+        summary.setdefault("round_log", []).append(log)
         try:
             changed = sandbox.copy_back(layout.tree, layout.canon)
         except c.StepError as e:
             results = {"G1": {"ok": False, "errors": [str(e)], "notes": []}}
+            log["result"] = "copy-back refused: " + c.sanitize(e, 120)
             continue
         try:
             agent_json = c.extract_json(str(res.get("result", "")))
         except c.StepError as e:
             agent_json = None
             results = {"G9": {"ok": False, "errors": [str(e)], "notes": []}}
+            log["result"] = "no final JSON"
             if res.get("timed_out"):
                 state.notes.append(f"round {k} timed out")
             continue
@@ -493,6 +508,7 @@ def run(
             formatted = gate_runner.format_files(changed, layout.fmt / "bin", layout.tools / c.RDC)
             if isinstance(formatted, str):
                 results = {"format": {"ok": False, "errors": [formatted], "notes": []}}
+                log["result"] = "format: " + c.sanitize(formatted, 120)
                 continue
             for rel, data in formatted.items():
                 (layout.canon / rel).write_bytes(data)
@@ -507,6 +523,7 @@ def run(
             runner=gate_runner,
         )
         started = time.monotonic()
+        gate_runner.deadline = started + GATES_S
         try:
             report = sync_report(layout, layout.canon)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -514,9 +531,15 @@ def run(
         results = gates.validate(
             ctx, report=report, base_values=base_values, dme_metrics=dme_metrics
         )
+        gate_runner.deadline = None
         summary.setdefault("gate_seconds", []).append(round(time.monotonic() - started))
         summary["needs_validation"] = sorted(set(ctx.results.get("needs_validation", [])))
-        if all(r["ok"] for r in results.values()) and len(results) >= 11:
+        failed = [name for name, res in results.items() if not res["ok"]]
+        log["result"] = "gates failed: " + ", ".join(failed) if failed else "gates passed"
+        log["errors"] = [
+            c.sanitize(e, 160) for name in failed for e in results[name]["errors"][:2]
+        ][:4]
+        if passed_all(results):
             break
     summary.update(
         rounds=state.rounds,
@@ -529,7 +552,7 @@ def run(
         held=state.held,
         notes=state.notes,
     )
-    passed = bool(results) and all(r["ok"] for r in results.values()) and len(results) >= 11
+    passed = passed_all(results)
     if not passed:
         summary["outcome"] = "gates_failed"
         return summary
@@ -540,6 +563,10 @@ def run(
         return summary
     summary["outcome"] = "held" if state.held else "pr"
     return summary
+
+
+def passed_all(results: dict) -> bool:
+    return set(results) == set(gates.ALL) and all(r["ok"] for r in results.values())
 
 
 def missing_reasons(layout: Layout, metrics: list[str]) -> list[dict]:

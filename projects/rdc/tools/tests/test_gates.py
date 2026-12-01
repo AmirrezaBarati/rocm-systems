@@ -39,6 +39,7 @@ def errors(res: dict, gate: str) -> list[str]:
 def test_s2_restoration_passes_the_static_gates(s2_cases, slug):
     case = s2_cases(slug)
     res = gates.validate(case.ctx(), only=STATIC)
+    assert set(res) == set(STATIC)
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
 
 
@@ -46,8 +47,11 @@ def test_s2_restoration_passes_the_static_gates(s2_cases, slug):
 @pytest.mark.parametrize("slug", SLUGS)
 def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
     case = s2_cases(slug)
-    res = gates.validate(case.ctx(run=True), only=("G4", "G7", "G10"))
+    ctx = case.ctx(run=True)
+    res = gates.validate(ctx, only=("G4", "G7", "G10"))
+    assert set(res) == {"G4", "G7", "G10"}
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
+    assert res["G10"]["notes"] == [] and not ctx.results.get("needs_validation")
 
 
 def test_empty_change_fails(s2_cases, tmp_path):
@@ -328,6 +332,160 @@ BAD = [
 ]
 
 
+BASE_FETCHER_LINE = "          if (smi_not_available(gpu_metrics.temperature_edge)) continue;\n"
+ENERGY_TEST_HEAD = "TEST(FieldValues, GpuEnergyIsReadFromTheEnergyCounter)"
+BAD += [
+    (
+        "a directive after a comment",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "/**/ #define X 1\n",
+        "G1b",
+    ),
+    (
+        "digraph braces",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      if (true) <% (void)0; %>\n",
+        "G1b",
+    ),
+    (
+        "octal escape in a knob",
+        "energy",
+        TEST,
+        "replace",
+        NEW_TEST_KNOBS,
+        knobs('{{"\\122DC_FAKE_LOG", "/tmp/y"}}'),
+        "G1b",
+    ),
+    (
+        "hex escapes spelling ::",
+        "energy",
+        TEST,
+        "after",
+        IN_TEST,
+        '    SCOPED_TRACE("\\x3a\\x3aerror");\n',
+        "G1b",
+    ),
+    (
+        "commented-out base line",
+        "energy",
+        FETCHER,
+        "replace",
+        BASE_FETCHER_LINE,
+        "          /* " + BASE_FETCHER_LINE.strip() + " */\n",
+        "G1b",
+    ),
+    (
+        "a disabled new test",
+        "energy",
+        TEST,
+        "replace",
+        ENERGY_TEST_HEAD,
+        "TEST(FieldValues, DISABLED_GpuEnergyIsRead)",
+        "G1b",
+    ),
+    ("a skipping test", "energy", TEST, "after", IN_TEST, "    GTEST_SKIP();\n", "G1b"),
+    (
+        "a new TEST_P block",
+        "energy",
+        TEST,
+        "replace",
+        ENERGY_TEST_HEAD,
+        "TEST_P(UnfilledOutput, GpuEnergyIsRead)",
+        "G1b",
+    ),
+    (
+        "a function named like a test",
+        "energy",
+        TEST,
+        "replace",
+        ENERGY_TEST_HEAD,
+        "void TESTx(int a)",
+        "G1b",
+    ),
+    (
+        "g_cfg swapped",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  std::swap(g_cfg.gpus, g_cfg.gpus);\n",
+        "G1b",
+    ),
+    (
+        "g_cfg passed to a call",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  (void)std::size(g_cfg.gpus);\n",
+        "G1b",
+    ),
+    (
+        "static only in a default argument",
+        "energy",
+        FETCHER,
+        "before",
+        "static bool smi_not_available_from_u16(uint32_t v) {\n",
+        "int ext_helper(int a = [] { static int s = 0; return s; }()) { return a; }\n\n",
+        "G1b",
+    ),
+]
+# The reason each fixture must be rejected for (a substring of one of its G1b errors).
+EXPECT = {
+    "fopen in a fake member": "'fopen' is not allowed",
+    "_Pragma redefine_extname": "'_Pragma' is not allowed",
+    "helper region edit": "only inside amdsmi_* members",
+    "helper region edit with a run id": "'getenv' is not allowed",
+    "enter taken by address": "may only be called directly",
+    "early } and a static initializer": "signature may not change",
+    "member split by a new head": "signature may not change",
+    "g_cfg written": "g_cfg may only be read",
+    "g_log used": "'g_log' is not allowed",
+    "lambda bound at namespace scope": "namespace-scope declarations",
+    "%:include": "no preprocessor lines",
+    "splice": "may not end in a backslash",
+    "trailing backslash in a comment": "may not end in a backslash",
+    "raw string": "no raw string literals",
+    "digit separator": "no digit separators",
+    "attribute": "no attributes",
+    "reinterpret_cast": "'reinterpret_cast' is not allowed",
+    "function pointer declarator": "no function pointers",
+    "function pointer cast": "no function pointers",
+    "syscall": "'syscall' is not allowed",
+    "filebuf open": "'filebuf' is not allowed",
+    "parenthesized member open": "'open' is not allowed",
+    "member call open": "'open' is not allowed",
+    "environ scan": "'environ' is not allowed",
+    "workflow command literal": "may not contain '::'",
+    "file knob": "RDC_FAKE_LOG and RDC_FAKE_ARM",
+    "knob split into literals": "first string of a",
+    "knob from a call": "pairs of single string literals",
+    "knob built with +": "first string of a",
+    "test helper edited": "only in new TEST(...) blocks",
+    "malformed FAKE_VALUE row": "only FAKE_VALUE(NAME, base, step, modulo) rows",
+    "bootstrap value that is a call": "a lookup entry must be NEW_FIELD",
+    "bootstrap coding line": "no encoding declarations",
+    "a directive after a comment": "no preprocessor",
+    "digraph braces": "digraphs",
+    "octal escape in a knob": "string escapes",
+    "hex escapes spelling ::": "string escapes",
+    "commented-out base line": "edits may only add",
+    "a disabled new test": "may not be disabled",
+    "a skipping test": "may not skip or disable",
+    "a new TEST_P block": "TEST(Suite, Name)",
+    "a function named like a test": "TEST(Suite, Name)",
+    "g_cfg swapped": "no swap/exchange",
+    "g_cfg passed to a call": "g_cfg may only be read",
+    "static only in a default argument": "must be static, inline",
+}
+
+
 def apply(head, rel, mode, anchor, text):
     if mode == "append":
         p = head / rel
@@ -348,6 +506,7 @@ def test_bad_change_is_rejected(s2_cases, tmp_path, what, slug, rel, mode, ancho
     res = gates.validate(case.ctx(head=head), only=("G1", gate))
     assert res["G1"]["ok"], res["G1"]["errors"]
     assert not res[gate]["ok"], f"{what}: {gate} accepted it"
+    assert any(EXPECT[what] in e for e in res[gate]["errors"]), res[gate]["errors"][:3]
 
 
 NEW_MEMBER = (
@@ -384,6 +543,14 @@ GOOD = [
         "after",
         IN_FETCHER,
         "      amdsmi_link_metrics_t lm{};\n      (void)lm.links[0].write;\n",
+    ),
+    (
+        "a field named write in an expression",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      amdsmi_link_metrics_t lm{};\n      (void)static_cast<uint64_t>(lm.links[0].write);\n",
     ),
     (
         "names that contain a tripwire word",
@@ -525,8 +692,9 @@ def test_g7_and_g6_reject_a_setter(s2_cases, tmp_path):
         IN_FETCHER,
         IN_FETCHER + "      (void)amdsmi_set_gpu_power_cap(processor_handle, 0, 1);\n",
     )
-    res = gates.validate(case.ctx(head=head, run=True), only=("G6", "G7"))
-    assert not res["G6"]["ok"] and not res["G7"]["ok"]
+    assert not gates.validate(case.ctx(head=head), only=("G6",))["G6"]["ok"]
+    res = gates.validate(case.ctx(head=head, run=True), only=("G7",))
+    assert not res["G7"]["ok"] and any("amdsmi_set_gpu_power_cap" in e for e in res["G7"]["errors"])
 
 
 @needs_build

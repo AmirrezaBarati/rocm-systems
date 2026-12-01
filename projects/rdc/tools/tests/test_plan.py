@@ -162,7 +162,11 @@ def test_skip_rules():
     assert compute(state=s)["skip_reason"] == ""
     s = {"open_prs": [], "closed_prs": [pr(c.pr_marker(["GPU_B"], "develop"))], "issue": None}
     assert compute(state=s)["skip_reason"] == ""
-    assert compute({"INPUT_FORCE": "true"}, state={"open_prs": [pr(marker)]})["run_agent"] is True
+    # force reruns a closed or failed drift set, but never opens a second PR
+    forced = compute({"INPUT_FORCE": "true"}, state={"open_prs": [], "closed_prs": [pr(marker)]})
+    assert forced["run_agent"] is True and forced["skip_reason"] == ""
+    forced = compute({"INPUT_FORCE": "true"}, state={"open_prs": [pr(marker)]})
+    assert forced["run_agent"] is False and forced["skip_reason"] == "open_pr"
 
 
 @pytest.mark.parametrize(

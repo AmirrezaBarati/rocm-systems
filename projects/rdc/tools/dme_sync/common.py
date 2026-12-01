@@ -100,9 +100,7 @@ _OUTPUT_RES = {
     "pr_allowed": re.compile(r"^(true|false)$"),
     "held": re.compile(r"^(true|false)$"),
     "tidy": re.compile(r"^(true|false)$"),
-    "drift": re.compile(r"^(true|false)$"),
     "dry_run": re.compile(r"^(true|false)$"),
-    "force": re.compile(r"^(true|false)$"),
     "base_ref": re.compile(r"^(develop|users/[A-Za-z0-9_.-]+/rdc-dme-sync-sandbox-[a-z0-9-]+)$"),
     "base_sha": SHA40_RE,
     "dme_sha": SHA40_RE,
@@ -110,18 +108,15 @@ _OUTPUT_RES = {
     "metrics": re.compile(r"^([A-Z0-9_]{1,100}(,[A-Z0-9_]{1,100}){0,7})?$"),
     "publish_from": re.compile(r"^([0-9]{1,20})?$"),
     "publish_from_artifact_id": re.compile(r"^([0-9]{1,20})?$"),
-    "publish_patch_sha": re.compile(r"^([0-9a-f]{16})?$"),
-    "report_artifact_name": re.compile(r"^dme-sync-report-[0-9]{1,20}-[0-9]{1,4}$"),
     "plan_artifact_name": re.compile(r"^dme-sync-plan-[0-9]{1,20}-[0-9]{1,4}$"),
     "outcome": re.compile(
         r"^(pr|held|all_missing|gates_failed|gateway_error|sandbox_error|agent_failed|skipped|no_change)$"
     ),
-    "skip_reason": re.compile(r"^[a-z_]{0,40}$"),
     "artifact_name": re.compile(r"^rdc-dme-sync-[0-9]{1,20}-[0-9]{1,4}-([0-9a-f]{16}|nopatch)$"),
     "artifact_dir": re.compile(r"^/[A-Za-z0-9_./-]{1,200}$"),
     "base": re.compile(r"^(develop|users/[A-Za-z0-9_.-]+/rdc-dme-sync-sandbox-[a-z0-9-]+)$"),
     "pr_ready": re.compile(r"^(true|false)$"),
-    "branch": re.compile(r"^automation/rdc-dme-sync-[0-9]{1,20}$"),
+    "branch": re.compile(r"^automation/rdc-dme-sync-[0-9]{1,20}-[0-9]{1,4}$"),
     "head_sha": SHA40_RE,
 }
 
@@ -149,9 +144,15 @@ def emit(name: str, value: str) -> None:
 def sanitize(text: object, limit: int = MAX_TEXT) -> str:
     """Reduces free text to a neutral subset: no markup, no links, no mentions, one line."""
     s = str(text or "")
-    s = s.replace("://", " ").replace("www.", " ")
+    s = s.replace("://", " ")
+    s = re.sub(r"(?i)www\.", " ", s)
+    s = re.sub(r"(?i)\bgh-(?=\d)", "GH ", s)  # GH-123 links (and closes) an issue
     s = NEUTRAL_RE.sub(" ", s)
     s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > limit:  # say that text was cut, at a word boundary when one is near
+        cut = s[: max(limit - 3, 0)]
+        space = cut.rfind(" ")
+        s = (cut[:space] if space > limit // 2 else cut).rstrip(" ,;:") + "..."
     return s[:limit]
 
 

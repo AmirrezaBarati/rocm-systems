@@ -7,7 +7,7 @@
 # requests that touch the mapping, the RDC field list or this tooling, it fails
 # only on drift the PR introduces and runs the tooling's tests.
 # See projects/rdc/tools/README.md.
-name: RDC-DME Metric Sync
+name: RDC-DME Metric Sync Check
 
 on:
   schedule:
@@ -45,9 +45,16 @@ on:
         type: string
         default: ''
   pull_request:
+    # The tooling and the files its gates and tests read.
     paths:
       - 'projects/rdc/include/rdc/rdc.h'
       - 'projects/rdc/common/rdc_field.data'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcMetricFetcherImpl.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/RdcSmiLib.cc'
+      - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc'
+      - 'projects/rdc/python_binding/rdc_bootstrap.py'
+      - 'projects/rdc/tests/fake_amdsmi/**'
+      - 'projects/rdc/tests/unit/test_field_values.cc'
       - 'projects/rdc/tools/**'
       - '.github/workflows/rdc-dme-sync-check.yml'
 
@@ -64,6 +71,9 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 30
+    concurrency:
+      group: rdc-dme-sync-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -87,7 +97,7 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends python3-pytest libgtest-dev libcap-dev > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends python3-pytest python3-yaml libgtest-dev libcap-dev > /dev/null
           python3 -m venv "$RUNNER_TEMP/fmt"
           "$RUNNER_TEMP/fmt/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: \
             -r projects/rdc/tools/agent/requirements-format.txt
@@ -103,9 +113,8 @@ jobs:
 
       - name: Tests of the sync tooling
         env:
-          DME_DIR: ${{ github.workspace }}/dme-upstream
           FMT_BIN: ${{ runner.temp }}/fmt/bin
-        run: python3 -m pytest -q -p no:cacheprovider projects/rdc/tools/tests
+        run: python3 -m pytest -q -rs -p no:cacheprovider projects/rdc/tools/tests
 
   check:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -122,7 +131,6 @@ jobs:
       pr_allowed: ${{ steps.plan.outputs.pr_allowed }}
       held: ${{ steps.plan.outputs.held }}
       tidy: ${{ steps.plan.outputs.tidy }}
-      drift: ${{ steps.plan.outputs.drift }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
@@ -131,7 +139,6 @@ jobs:
       metrics: ${{ steps.plan.outputs.metrics }}
       publish_from: ${{ steps.plan.outputs.publish_from }}
       publish_from_artifact_id: ${{ steps.plan.outputs.publish_from_artifact_id }}
-      report_artifact_name: ${{ steps.plan.outputs.report_artifact_name }}
       plan_artifact_name: ${{ steps.plan.outputs.plan_artifact_name }}
     env:
       INPUT_METRICS: ${{ inputs.metrics }}
@@ -221,9 +228,6 @@ jobs:
     concurrency:
       group: rdc-dme-sync-agent-${{ inputs.base == 'run-ref' && github.ref_name || 'develop' }}
       cancel-in-progress: false
-    outputs:
-      outcome: ${{ steps.run.outputs.outcome }}
-      held: ${{ steps.run.outputs.held }}
     env:
       WS_PREFIX: rdc-dme-sync
     steps:
@@ -235,6 +239,7 @@ jobs:
           run_dir=$(mktemp -d /tmp/rdc-dme-sync.XXXXXX)
           chmod 0711 "$run_dir"
           echo "RUN=$run_dir" >> "$GITHUB_ENV"
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Install the toolchain
         run: |
@@ -337,7 +342,7 @@ jobs:
             --metrics "$METRICS" --model "$MODEL" --port "$(cat "$RUN/proxy/port")" \
             --proxy-pid "$(cat "$RUN/proxy/pid")" --base-ref "$BASE_REF" --base-sha "$BASE_SHA" \
             --dme-sha "$DME_SHA" --dry-run "$DRY_RUN" --held "$HELD" \
-            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" || rc=$?
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --job-start "$JOB_START" || rc=$?
           echo "::$stop::"
           exit "$rc"
 
@@ -427,10 +432,11 @@ jobs:
 
       - name: Push the branch
         if: steps.prep.outputs.pr_ready == 'true'
+        id: push
         env:
           BRANCH: ${{ steps.prep.outputs.branch }}
         run: |
-          [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+$ ]] || { echo "::error::unexpected branch name"; exit 1; }
+          [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || { echo "::error::unexpected branch name"; exit 1; }
           git -C target push origin "HEAD:refs/heads/$BRANCH"
 
       - name: Mint the PR token
@@ -469,6 +475,14 @@ jobs:
         run: |
           python3 tools/projects/rdc/tools/dme_rdc_sync_agent.py assert-pr --number "$NUMBER" --base "$BASE" \
             --branch "$BRANCH" --head-sha "$HEAD_SHA" --files "$RUNNER_TEMP/publish/pr_files.json"
+
+      - name: Delete the branch if no PR was opened
+        if: failure() && steps.push.outcome == 'success' && steps.pr.outputs.number == ''
+        env:
+          BRANCH: ${{ steps.prep.outputs.branch }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/rdc-dme-sync-[0-9]+-[0-9]+$ ]] || exit 1
+          git -C target push origin --delete "refs/heads/$BRANCH"
 
   tidy:
     needs: check

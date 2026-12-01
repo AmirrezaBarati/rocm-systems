@@ -195,6 +195,14 @@ def pr_title(summary: dict) -> str:
     return "chore(rdc): update the DME metric mapping"
 
 
+def _int(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _num(value) -> float:
+    return round(float(value), 2) if isinstance(value, (int, float)) and value >= 0 else 0.0
+
+
 def _table(summary: dict) -> list[str]:
     rows = [
         "| DME metric | Decision | RDC field | Source | Units (DME / RDC) | Evidence |",
@@ -243,11 +251,15 @@ def pr_body(
         "",
         *_gates(summary),
         "",
-        f"Model {c.sanitize(summary.get('model'), 40)}, {summary.get('rounds', 0)} round(s), "
-        f"{summary.get('turns', 0)} turn(s), requests per round {summary.get('requests', [])}, "
-        f"cost {summary.get('cost_usd', 0)} USD"
+        f"Model {c.sanitize(summary.get('model'), 40)}, {_int(summary.get('rounds'))} round(s), "
+        f"{_int(summary.get('turns'))} turn(s), requests per round "
+        f"{[_int(n) for n in summary.get('requests') or []][:5]}, "
+        f"cost {_num(summary.get('cost_usd'))} USD"
         + ("" if summary.get("cost_known") else " (not reported)")
         + ".",
+        "",
+        "Before this PR the workflow ran gates G1-G10 on the change (see the README of "
+        "projects/rdc/tools); the publish step ran the file checks again on the patch.",
     ]
     profiler = [
         d["rdc_field"]
@@ -255,11 +267,17 @@ def pr_body(
         if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") == "profiler"
     ]
     needs = summary.get("needs_validation") or []
-    if profiler or needs:
-        lines += ["", "## Needs validation", ""]
-        lines += [f"- {n}: no CI test (profiler); validate on hardware" for n in profiler]
+    if profiler:
+        lines += ["", "## Needs hardware validation", ""]
         lines += [
-            f"- {n}: the test could not be checked against the unchanged fetcher" for n in needs
+            f"- {c.sanitize(n, 80)}: profiler field, no CI test; check it on hardware"
+            for n in profiler
+        ]
+    if needs:
+        lines += ["", "## Needs validation", ""]
+        lines += [
+            f"- {c.sanitize(n, 80)}: its test could not be run against the unchanged fetcher"
+            for n in needs
         ]
     files = summary.get("files") or []
     if any(f.startswith(f"{c.RDC}/tests/fake_amdsmi/") for f in files):

@@ -22,7 +22,7 @@ def test_read_back_refuses_links_and_odd_files(tmp_path):
     target = tmp_path / "secret"
     target.write_text("s")
     (root / REL).symlink_to(target)
-    with pytest.raises(OSError):
+    with pytest.raises(c.StepError):
         sandbox.read_back(root, REL)
     (root / REL).unlink()
     (root / REL).write_text("ok")
@@ -33,7 +33,7 @@ def test_read_back_refuses_links_and_odd_files(tmp_path):
     assert sandbox.read_back(root, REL) == b"ok"
     os.rename(root / "projects/rdc/include", tmp_path / "inc")
     (root / "projects/rdc/include").symlink_to(tmp_path / "inc")
-    with pytest.raises(OSError):
+    with pytest.raises(c.StepError):
         sandbox.read_back(root, REL)
 
 

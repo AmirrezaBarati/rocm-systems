@@ -46,17 +46,16 @@ def has_rocm_headers() -> bool:
     return Path("/opt/rocm/include/rocprofiler-sdk").is_dir()
 
 
-needs_build = pytest.mark.skipif(not can_build_tests(), reason="needs g++, gtest and libcap-dev")
+# On CI (pr-check) nothing may skip: a missing tool must fail the job, not hide tests.
+ON_CI = os.environ.get("CI") == "true"
+needs_build = pytest.mark.skipif(
+    not can_build_tests() and not ON_CI, reason="needs g++, gtest and libcap-dev"
+)
 
 
 def fmt_bin() -> Path | None:
     p = os.environ.get("FMT_BIN")
     return Path(p) if p and (Path(p) / "clang-format").exists() else None
-
-
-def dme_dir() -> Path | None:
-    p = os.environ.get("DME_DIR")
-    return Path(p) if p and Path(p).is_dir() else None
 
 
 class S2Case:
@@ -116,4 +115,4 @@ def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
     p.write_text(text.replace(old, new, count))
 
 
-__all__ = ["REPO", "TOOLS", "S2Case", "c", "edit", "needs_build", "fmt_bin", "dme_dir"]
+__all__ = ["REPO", "TOOLS", "ON_CI", "S2Case", "c", "edit", "needs_build", "fmt_bin"]

@@ -187,8 +187,10 @@ def compute(
         plan["deferred"] = names[c.MAX_METRICS :]
     marker = c.drift16(plan["handled"]) if plan["handled"] else ""
     plan["drift16"] = marker
-    if plan["handled"] and not inputs["publish_run_id"] and not inputs["force"]:
-        plan["skip_reason"] = skip_reason(plan, state, today)
+    if plan["handled"] and not inputs["publish_run_id"]:
+        why = skip_reason(plan, state, today)
+        # force reruns a closed, failed or held drift set; it never opens a second PR.
+        plan["skip_reason"] = why if (why == "open_pr" or not inputs["force"]) else ""
     run_agent = bool(plan["handled"]) and not inputs["publish_run_id"] and not plan["skip_reason"]
     publish_from = bool(plan["publish_from"])
     held = not inputs["auto_publish"]
@@ -392,7 +394,6 @@ def emit_all(inputs: dict, plan: dict, base_sha: str, dme_sha: str) -> None:
     c.emit("pr_allowed", b(plan["pr_allowed"]))
     c.emit("held", b(plan["held"]))
     c.emit("tidy", b(plan["tidy"]))
-    c.emit("drift", b(plan["drift"]))
     c.emit("dry_run", b(inputs["dry_run"]))
     c.emit("base_ref", plan["base_ref"])
     c.emit("base_sha", base_sha)
@@ -401,8 +402,6 @@ def emit_all(inputs: dict, plan: dict, base_sha: str, dme_sha: str) -> None:
     c.emit("metrics", ",".join(plan["handled"]))
     c.emit("publish_from", plan["publish_from"])
     c.emit("publish_from_artifact_id", plan["publish_from_artifact_id"])
-    c.emit("skip_reason", plan["skip_reason"])
-    c.emit("report_artifact_name", f"dme-sync-report-{inputs['run_id']}-{inputs['run_attempt']}")
     c.emit("plan_artifact_name", f"dme-sync-plan-{inputs['run_id']}-{inputs['run_attempt']}")
 
 

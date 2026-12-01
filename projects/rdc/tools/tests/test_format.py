@@ -9,11 +9,13 @@ from pathlib import Path
 
 import pytest
 import s2
-from conftest import REPO, edit, fmt_bin
+from conftest import ON_CI, REPO, edit, fmt_bin
 
 from dme_sync import runner
 
-pytestmark = pytest.mark.skipif(fmt_bin() is None, reason="set FMT_BIN to the formatter venv's bin")
+pytestmark = pytest.mark.skipif(
+    fmt_bin() is None and not ON_CI, reason="set FMT_BIN to the formatter venv's bin"
+)
 CONFIG = REPO / "projects/rdc"
 
 

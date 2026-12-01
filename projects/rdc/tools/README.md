@@ -21,23 +21,27 @@ Exporter (DME) publishes. All of them run from
   the workflow, the `pr-check` job runs. It fails only on drift that the PR
   introduces, or on a mapping that no longer parses. It also runs `tests/`.
 - **Every Monday at 09:23 UTC, and on dispatch,** the `check` job compares DME
-  with the mapping. If DME has metrics that RDC does not track, an AI agent
-  handles up to 8 of them in a sandbox. For each metric it maps the metric to
-  an existing field, implements a new field (with code and a unit test), or
-  records why the metric stays missing.
+  with the mapping. Drift is a DME metric the mapping does not list, a row
+  whose RDC field is gone, or a row for a metric DME dropped. An AI agent
+  handles up to 8 drifted metrics in a sandbox. For each one it maps the metric
+  to an existing field, implements a new field (with code and a unit test),
+  records why the metric stays missing, or removes the row of a dropped metric.
 - Trusted gates check the agent's change (see the next section). If the change
   passes, the workflow opens a **draft PR** from `systems-assistant[bot]`. If
   there is nothing to publish, it opens or updates **one tracking issue** per
   base branch (label `rdc-dme-sync`) that says why.
 - When no drift is left, the tracking issue is closed.
-- The workflow does not rerun the agent on the same drift while one of these
-  is true:
-  - a bot PR for that drift is open;
-  - a bot PR for that drift was closed without merging;
-  - the last run failed or found nothing, less than 28 days ago;
-  - a patch is held, less than 14 days ago.
+- A run is red when it ends without a PR, a held patch or a skip; the tracking
+  issue says why.
+- The agent does not run while one of these is true:
+  - any bot PR for that base branch is open (`force` does not change this);
+  - the newest bot PR closed without merging was for the same drift;
+  - the tracking issue shows that the same drift failed the gates or found
+    nothing, less than 28 days ago;
+  - the tracking issue shows a held patch for the same drift, less than 14
+    days ago.
 
-  Use `force` to rerun anyway.
+  Use `force` to run anyway in the last three cases.
 
 ## What the agent may change
 
@@ -77,7 +81,12 @@ The gates run before anything is published:
 | G7 | The six affected source files compile. New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
-| G10 | The unit tests pass. Each new test fails against the unchanged fetcher. |
+| G10 | The unit tests pass, each new test runs (it may not skip or disable itself), and each new test fails against the unchanged fetcher. |
+
+The compile and test gates (G3, G4, G7, G10) run only after the file checks
+pass. The publish job runs the file checks (G1, G1b, G2, G5, G6, G8, G9) again
+on the patch before it commits it; the compile and test gates ran in the agent
+job on the same trees.
 
 These checks are heuristics, not a sandbox. Review a bot PR as untrusted code.
 
@@ -126,7 +135,7 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
 | `RDC_DME_SYNC_MODEL` | variable | Model for scheduled runs. |
 | `RDC_DME_SYNC_RUNNER` | variable | Runner label for the agent job (default `lstt-ci-runner`, which can reach the gateway). |
 | `RDC_DME_SYNC_GATEWAY_URL` | variable | Gateway URL (https, `*.amd.com`, port 443). |
-| `RDC_DME_SYNC_REVIEWERS` | variable | Users to request a review from on each PR. |
+| `RDC_DME_SYNC_REVIEWERS` | variable | Up to 5 users to request a review from on each PR. |
 | `RDC_DOCKER_IMAGE` | variable | Job container (default: the RDC CI image, pinned by digest). |
 
 ## How the agent job is confined
@@ -141,7 +150,12 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
   as `rdcagent` (uid 61420). Compiles and tests run as `rdcgate` (uid 61421).
   Both have no capabilities and no supplementary groups.
 - A self-test proves that neither user can do any of these: read the proxy's
-  environment, read the token or the proxy's state, or reach the Docker socket.
+  environment, read the token or the proxy's state, reach the Docker socket,
+  or write the runner's command files and the job's work directories.
+- Every process of those users has limits: 512 processes, 256 MB per file,
+  CPU time, and 8 GB of memory for gate steps. The process limit counts per
+  uid on the host, so other containers on the runner that use those uids share
+  it.
 - Files come back from the agent only through checks that do not follow links,
   and only the 11 files.
 - A run has at most 3 rounds. The agent job stops itself after 150 minutes; the
@@ -184,9 +198,11 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
   The app's key can mint a token that bypasses develop's rules. An environment
   limited to develop would close this.
 - **A scheduled PR runs agent-written code in RDC CI** before a person reads
-  it. Those jobs run as root on `lstt-ci-runner`, with the Docker socket. The
-  gates above are the boundary. They do not stop address arithmetic or memory
-  bugs in new code.
+  it. Those jobs run as root on `lstt-ci-runner`, with the Docker socket, and
+  TheRock CI also compiles the PR. The gates above are the boundary. They do
+  not stop address arithmetic or memory bugs in new code. Code that gets past
+  them gets the runner: the gateway key while an agent job runs there, and
+  every other secret that runner holds.
 
   Held mode (`RDC_DME_SYNC_AUTO_PUBLISH=false`) closes this: every PR then
   goes through a person who reads the patch first. Other mitigations: a

@@ -11,7 +11,6 @@ it and are reaped after each step.
 from __future__ import annotations
 
 import ctypes
-import errno
 import json
 import os
 import pwd
@@ -19,7 +18,6 @@ import resource
 import selectors
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import time
@@ -158,7 +156,8 @@ def run_as(
     return rc, out.decode("utf-8", "replace"), timed_out
 
 
-def _procs_of(uid: int) -> list[tuple[int, str]]:
+def _procs_of(uid: int) -> list[tuple[int, str, int]]:
+    """(pid, state, threads) of every process of uid."""
     found = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -170,9 +169,17 @@ def _procs_of(uid: int) -> list[tuple[int, str]]:
             continue
         uids = next((ln.split()[1:] for ln in status.splitlines() if ln.startswith("Uid:")), [])
         state = next((ln.split()[1] for ln in status.splitlines() if ln.startswith("State:")), "?")
+        threads = next(
+            (int(ln.split()[1]) for ln in status.splitlines() if ln.startswith("Threads:")), 1
+        )
         if str(uid) in uids:
-            found.append((int(entry), state))
+            found.append((int(entry), state, threads))
     return found
+
+
+def _alive(procs: list[tuple[int, str, int]]) -> list[int]:
+    # A thread group whose leader exited shows state Z while its other threads run.
+    return [pid for pid, state, threads in procs if state != "Z" or threads > 1]
 
 
 def reap() -> None:
@@ -191,14 +198,13 @@ def kill_user(uid: int, wait: float = 5.0) -> None:
     """Kills every process of uid and fails closed if any is left after wait seconds."""
     deadline = time.monotonic() + wait
     while True:
-        alive = [pid for pid, state in _procs_of(uid) if state != "Z"]
-        for pid in alive:
+        for pid, _, _ in _procs_of(uid):  # zombies too: one may lead live threads
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         reap()
-        if not [pid for pid, state in _procs_of(uid) if state != "Z"]:
+        if not _alive(_procs_of(uid)):
             return
         if time.monotonic() > deadline:
             raise c.StepError(f"processes of uid {uid} survive SIGKILL")
@@ -224,11 +230,14 @@ def _open_nofollow_dir(root: Path, parts: list[str]) -> int:
 def read_back(root: Path, rel: str, limit: int = c.MAX_FILE_BYTES) -> bytes:
     """Reads root/rel without following any symlink on the way; a regular file with one link."""
     parts = rel.split("/")
-    dfd = _open_nofollow_dir(root, parts[:-1])
     try:
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-    finally:
-        os.close(dfd)
+        dfd = _open_nofollow_dir(root, parts[:-1])
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        finally:
+            os.close(dfd)
+    except OSError as e:
+        raise c.StepError(f"{rel}: cannot be read back ({e.strerror or type(e).__name__})") from e
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
@@ -301,11 +310,26 @@ try:
 except OSError:
     out['state_dir'] = 'denied'
 tryread('own_environ', '/proc/self/environ')
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-try:
-    s.connect('/var/run/docker.sock'); out['docker'] = 'connected'
-except OSError:
-    out['docker'] = 'denied'
+out['docker'] = 'denied'
+for sock in ('/var/run/docker.sock', '/run/docker.sock', '/run/containerd/containerd.sock'):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(sock); out['docker'] = 'connected'
+    except OSError:
+        pass
+    finally:
+        s.close()
+out['writable'] = []
+for path in sys.argv[4:]:
+    if os.path.isdir(path):
+        ok = os.access(path, os.W_OK)
+    else:
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_APPEND)); ok = True
+        except OSError:
+            ok = False
+    if ok:
+        out['writable'].append(path)
 print(json.dumps(out))
 """
 
@@ -325,6 +349,14 @@ def self_test(
         problems.append("the proxy pid is not the proxy daemon (positive control failed)")
     if not os.path.exists(f"/proc/{proxy_pid}/environ"):
         problems.append("the proxy has no environ file (positive control failed)")
+    # What later root steps trust: the runner's command files and the job's work dirs.
+    trusted = [
+        os.environ[k]
+        for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
+        + ("RUNNER_TEMP", "GITHUB_WORKSPACE")
+        if os.environ.get(k)
+    ]
+    trusted += [str(run_dir), str(run_dir / "base"), str(run_dir / "tools"), str(run_dir / "dme")]
     for name, uid in USERS.items():
         rc, out, _ = run_as(
             uid,
@@ -336,6 +368,7 @@ def self_test(
                 str(proxy_pid),
                 str(token_file),
                 str(state_dir),
+                *trusted,
             ],
             env={"PATH": "/usr/bin:/bin"},
             cwd=Path("/"),
@@ -351,6 +384,11 @@ def self_test(
                 problems.append(f"{name} can read {key}")
         if res.get("docker") != "denied":
             problems.append(f"{name} can reach the docker socket")
+        writable = res.get("writable")
+        if not isinstance(writable, list):
+            writable = ["(no list from the probe)"]
+        for path in writable:
+            problems.append(f"{name} can write {Path(str(path)).name}")
         if res.get("own_environ") != "readable":
             problems.append(f"{name} cannot read its own environ (positive control failed)")
     for entry in os.listdir("/proc"):
@@ -374,6 +412,7 @@ def self_test(
         if value is None or value & ~DOCKER_DEFAULT_CAPS:
             problems.append(f"PID 1 {key} exceeds Docker's default set (privileged container?)")
     modes = {run_dir: 0o711, state_dir: 0o700}
+    modes.update({run_dir / d: 0o755 for d in ("base", "tools", "dme") if (run_dir / d).exists()})
     for path, mode in modes.items():
         st = os.lstat(path)
         if stat.S_IMODE(st.st_mode) != mode or st.st_uid != 0:
@@ -381,13 +420,3 @@ def self_test(
                 f"{path.name}: mode {oct(stat.S_IMODE(st.st_mode))}, expected {oct(mode)} root"
             )
     return problems
-
-
-def port_open(port: int) -> bool:
-    with socket.socket() as s:
-        s.settimeout(1)
-        try:
-            s.connect(("127.0.0.1", port))
-            return True
-        except OSError as e:
-            return e.errno not in (errno.ECONNREFUSED,)

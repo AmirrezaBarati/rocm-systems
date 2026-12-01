@@ -82,6 +82,8 @@ def cmd_pr_check(args) -> int:
     lines.append(
         "- drift the base already has: " + ", ".join(f"{k} {n}" for k, n in before.items())
     )
+    if not reports["base"]:
+        lines.append("- note: the sync check could not run on the base, so all drift counts as new")
     lines += [f"- error: {e}" for e in errors]
     plan.job_summary(lines)
     print("\n".join(lines))
@@ -104,6 +106,10 @@ def cmd_plan(args) -> int:
         else json.loads(Path(args.offline).read_text())
     )
     result = plan.compute(inputs, report, dme_metrics, rows, state)
+    if result["odd_names"] and not result["handled"]:
+        raise c.StepError(
+            f"{result['odd_names']} drifted DME name(s) are not GPU_*/PCIE_* names: map them by hand"
+        )
     base_sha = args.base_sha
     if not c.SHA40_RE.match(base_sha) or not c.SHA40_RE.match(args.dme_sha):
         raise c.StepError("base_sha and dme_sha must be full commit ids")
@@ -172,6 +178,7 @@ def cmd_run(args) -> int:
             args.dme_sha,
             args.dry_run,
             args.held,
+            job_start=args.job_start,
         )
     except Exception as e:  # noqa: BLE001 - every failure still ends in a summary
         internal = not isinstance(e, c.StepError)
@@ -237,9 +244,26 @@ def cmd_validate(args) -> int:
     return 0 if all(r["ok"] for r in res.values()) else 1
 
 
+def check_summary(summary: dict, plan_data: dict, agent_path: bool) -> None:
+    """The summary belongs to this plan: its metrics, its base and a marker that matches them."""
+    handled = plan_data.get("handled") or []
+    if summary.get("handled") != handled or not all(
+        isinstance(m, str) and c.METRIC_RE.fullmatch(m) for m in handled
+    ):
+        raise c.StepError("the summary handles other metrics than the plan")
+    if summary.get("base_ref") != plan_data.get("base_ref"):
+        raise c.StepError("the summary was made for another base")
+    if agent_path and summary.get("base_sha") != plan_data.get("base_sha"):
+        raise c.StepError("the summary was made for another base commit")
+    drift = str(summary.get("drift16") or "")
+    if not c.SHA16_RE.fullmatch(drift) or drift != c.drift16(handled):
+        raise c.StepError("the summary's drift marker does not match its metrics")
+
+
 def cmd_publish(args) -> int:
     env = os.environ
     repo, run_id = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"]
+    attempt = env.get("GITHUB_RUN_ATTEMPT", "1")
     run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{run_id}"
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
@@ -258,9 +282,8 @@ def cmd_publish(args) -> int:
     outcome = publish.effective_outcome(
         summary, agent_path, args.pr_allowed, env.get("AUTO_PUBLISH", "").strip().lower() != "false"
     )
-    handled = plan_data.get("handled") or []
-    if summary and summary.get("handled") != handled:
-        raise c.StepError("the summary handles other metrics than the plan")
+    if summary is not None:
+        check_summary(summary, plan_data, agent_path)
     outputs = {"outcome": outcome, "base": base}
     shas = (plan_data.get("base_sha", ""), plan_data.get("dme_sha", ""))
     if outcome == "pr":
@@ -270,12 +293,12 @@ def cmd_publish(args) -> int:
             raise c.StepError("the patch does not match its summary")
         if publish_from and c.sha256_bytes(patch)[:16] != inputs["publish_patch_sha"]:
             raise c.StepError("the patch differs from the one you read")
-        state = {"open_prs": plan.bot_prs(repo, base, "open"), "closed_prs": [], "issue": None}
-        if state["open_prs"]:
+        if plan.bot_prs(repo, base, "open"):
             plan.job_summary(["A bot PR for this base opened meanwhile; nothing published."])
             outputs["outcome"] = "skipped"
         else:
             target = Path(args.target)
+            handled = plan_data.get("handled") or []
             files = publish.prepare(target, work, summary, patch, plan_data["base_sha"], handled)
             summary["files"] = files
             title = publish.pr_title(summary)
@@ -291,13 +314,13 @@ def cmd_publish(args) -> int:
             (work / "pr_files.json").write_text(json.dumps(files))
             outputs.update(
                 pr_ready="true",
-                branch=f"{c.BRANCH_PREFIX}{run_id}",
+                branch=f"{c.BRANCH_PREFIX}{run_id}-{attempt}",
                 head_sha=publish.git(target, "rev-parse", "HEAD").strip(),
             )
+            plan.job_summary([f"Draft PR prepared: {title} ({len(files)} files)"])
     else:
-        body = publish.issue_body(
-            outcome, summary, plan_data, run_url, publish_from or run_id, publish.today()
-        )
+        at = str((summary or {}).get("generated") or "")[:10] or publish.today()
+        body = publish.issue_body(outcome, summary, plan_data, run_url, publish_from or run_id, at)
         if c.secret_hits(body, allow=shas):
             raise c.StepError("the secret scan matched the issue text")
         number = publish.upsert_issue(repo, base, outcome, body)
@@ -316,7 +339,14 @@ def cmd_assert_pr(args) -> int:
     files = json.loads(Path(args.files).read_text())
     problems = publish.assert_pr(repo, args.number, args.base, args.branch, args.head_sha, files)
     if problems:
-        publish.gh_post(f"repos/{repo}/pulls/{args.number}", {"state": "closed"}, method="PATCH")
+        # Close it without its marker, so the closed-unmerged rule does not hide the drift.
+        pr = plan.gh_json(f"repos/{repo}/pulls/{args.number}")
+        body = c.MARKER_RE.sub(
+            "<!-- rdc-dme-sync: closed by its own check -->", pr.get("body") or ""
+        )
+        publish.gh_post(
+            f"repos/{repo}/pulls/{args.number}", {"state": "closed", "body": body}, method="PATCH"
+        )
         raise c.StepError("the opened PR is not what was published: " + ", ".join(problems))
     publish.gh_post(f"repos/{repo}/issues/{args.number}/labels", {"labels": ["rdc", plan.LABEL]})
     issue = plan.tracking_issue(repo, args.base)
@@ -327,9 +357,14 @@ def cmd_assert_pr(args) -> int:
         )
     reviewers = [r for r in env.get("REVIEWERS", "").replace(",", " ").split() if r]
     if reviewers:
-        publish.gh_post(
-            f"repos/{repo}/pulls/{args.number}/requested_reviewers", {"reviewers": reviewers[:5]}
-        )
+        try:
+            publish.gh_post(
+                f"repos/{repo}/pulls/{args.number}/requested_reviewers",
+                {"reviewers": reviewers[:5]},
+            )
+        except c.StepError:
+            print("::warning::could not request the reviewers in RDC_DME_SYNC_REVIEWERS")
+    plan.job_summary([f"Opened draft PR #{args.number}."])
     return 0
 
 
@@ -345,7 +380,7 @@ def cmd_tidy(args) -> int:
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -382,6 +417,7 @@ def main() -> int:
     p.add_argument("--held", required=True, type=bool_arg)
     p.add_argument("--run-id", required=True)
     p.add_argument("--attempt", required=True)
+    p.add_argument("--job-start", type=float, default=None, help="epoch seconds the job started")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("validate")
     p.add_argument("--base", required=True)
@@ -408,7 +444,11 @@ def main() -> int:
     p.set_defaults(fn=cmd_assert_pr)
     p = sub.add_parser("tidy")
     p.set_defaults(fn=cmd_tidy)
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = build_parser().parse_args()
     try:
         return args.fn(args)
     except c.StepError as e:

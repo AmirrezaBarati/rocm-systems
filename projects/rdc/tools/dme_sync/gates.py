@@ -91,7 +91,10 @@ ALLOWED_NEW_UNDEFINED = (
     re.compile(
         r"^(__cxa_\w+|_Unwind_\w+|__stack_chk_fail|memcpy|memmove|memset|memcmp|strlen|strcmp)$"
     ),
-    re.compile(r"^(pow|round|lround|llround|floor|ceil|trunc|fmod|fmin|fmax|fabs|sqrt|log|exp)f?$"),
+    re.compile(
+        r"^(pow|round|lround|llround|floor|ceil|trunc|fmod|fmin|fmax|fabs|sqrt|log|log10|log2|exp|exp2"
+        r"|ldexp|frexp|modf|cbrt|hypot|rint|nearbyint)f?$"
+    ),
     re.compile(r"^(snprintf|vsnprintf)$"),
     re.compile(r"^amdsmi_get_\w+$"),
 )
@@ -195,10 +198,10 @@ class Ctx:
 
 def _balanced(lines: list[str]) -> bool:
     depth = 0
-    for ch in "".join(lines):
-        if ch == "{":
+    for t in cxx.tokenize("\n".join(lines)):
+        if t.kind == "punct" and t.text in ("{", "<%"):
             depth += 1
-        elif ch == "}":
+        elif t.kind == "punct" and t.text in ("}", "%>"):
             depth -= 1
             if depth < 0:
                 return False
@@ -415,12 +418,11 @@ def g1b_content(ctx: Ctx) -> Result:
             if pool[collapse(t)] > 0:
                 pool[collapse(t)] -= 1
                 reflow.add(ln)
-        ident = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-        gone = collections.Counter(w for _, t in removed for w in ident.findall(t))
-        came = collections.Counter(w for _, t in added for w in ident.findall(t))
-        lost = sorted(w for w, n in gone.items() if came[w] < n)
-        if lost:
-            r.errors.append(f"{rel}: edits may only add; removed: {', '.join(lost[:8])}")
+        missing = first_dropped(base, head, python=rel == c.BINDING)
+        if missing:
+            r.errors.append(
+                f"{rel}: edits may only add; base line {missing[0]} lost {missing[1]!r}"
+            )
         head_lines = head.split("\n")
         for ln, t in added:
             if not PRINTABLE.match(t):
@@ -464,6 +466,37 @@ def g1b_content(ctx: Ctx) -> Result:
     return r
 
 
+def _code_tokens(text: str, python: bool) -> list[tuple[int, str]]:
+    """(line, text) of the tokens that are code: no comments, whitespace-collapsed directives."""
+    if python:
+        out = []
+        for tok in pytokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in (pytokenize.NAME, pytokenize.OP, pytokenize.NUMBER, pytokenize.STRING):
+                out.append((tok.start[0], tok.string))
+        return out
+    return [
+        (t.line, collapse(t.text) if t.kind == "pp" else t.text)
+        for t in cxx.tokenize(text)
+        if t.kind != "comment"
+    ]
+
+
+def first_dropped(base: str, head: str, python: bool = False) -> tuple[int, str] | None:
+    """The first base code token that the head lost or moved (base must be a subsequence of head)."""
+    try:
+        b, h = _code_tokens(base, python), _code_tokens(head, python)
+    except (pytokenize.TokenError, IndentationError, SyntaxError):
+        return (0, "the file does not tokenize")
+    j = 0
+    for line, text in b:
+        while j < len(h) and h[j][1] != text:
+            j += 1
+        if j == len(h):
+            return (line, c.sanitize(text, 40))
+        j += 1
+    return None
+
+
 def added_tokens(tokens: list[cxx.Token], lines: set[int]) -> list[int]:
     return [
         k for k, t in enumerate(tokens) if any(ln in lines for ln in range(t.line, t.end_line + 1))
@@ -481,6 +514,30 @@ def _sig_neighbors(tokens: list[cxx.Token], k: int) -> tuple[cxx.Token | None, c
     return prev, nxt
 
 
+def _bad_escape(literal: str) -> bool:
+    """A backslash escape other than \\n, \\t, \\\\, \\" or \\' (octal, hex and universal
+    character names can spell any text)."""
+    i = 0
+    while i < len(literal):
+        if literal[i] == "\\":
+            if literal[i + 1 : i + 2] not in ("n", "t", "\\", '"', "'"):
+                return True
+            i += 2
+            continue
+        i += 1
+    return False
+
+
+def _after(tokens: list[cxx.Token], k: int, steps: int) -> cxx.Token | None:
+    """The steps-th significant token after tokens[k]."""
+    for j in range(k + 1, len(tokens)):
+        if tokens[j].kind not in ("comment", "pp"):
+            steps -= 1
+            if steps == 0:
+                return tokens[j]
+    return None
+
+
 def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
     errs: list[str] = []
     ks = added_tokens(tokens, lines)
@@ -492,6 +549,10 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
         elif t.kind == "str":
             if re.match(r'^(u8|u|U|L)?R"', t.text):
                 errs.append(f"{where}: no raw string literals")
+            if _bad_escape(t.text):
+                errs.append(
+                    f"{where}: string escapes other than \\n \\t \\\\ \\\" \\' are not allowed"
+                )
             if "::" in t.text:
                 errs.append(f"{where}: a string literal may not contain '::'")
             if any(knob in t.text for knob in FILE_KNOBS):
@@ -507,6 +568,8 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
         elif t.kind == "punct":
             if t.text in ("\\", "@", "`", "$") or not t.text.isascii():
                 errs.append(f"{where}: unexpected character {t.text!r}")
+            if t.text in ("#", "##", "%:", "%:%:", "<%", "%>", "<:", ":>"):
+                errs.append(f"{where}: no preprocessor tokens or digraphs ({t.text})")
             if t.text == "[":
                 _, nxt = _sig_neighbors(tokens, k)
                 if nxt is not None and nxt.text == "[":
@@ -525,7 +588,12 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
         elif t.kind == "id":
             prev, nxt = _sig_neighbors(tokens, k)
             member = prev is not None and prev.text in (".", "->")
-            field_access = member and not (nxt is not None and nxt.text in ("(", ")"))
+            # x.write is a field; x.write(...) and (x.write)(...) are calls.
+            after = _after(tokens, k, 2)
+            called = nxt is not None and (
+                nxt.text == "(" or (nxt.text == ")" and after is not None and after.text == "(")
+            )
+            field_access = member and not called
             if t.text in TRIPWIRE and not field_access:
                 errs.append(f"{where}: '{t.text}' is not allowed")
             if t.text.startswith("__builtin_"):
@@ -706,6 +774,8 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
         after = seq[2]
         if after.text in ASSIGN_OPS:
             return False
+        if prev is not None and prev.text in ("(", ",") and after.text not in (".", "["):
+            return False  # passed whole to a function, which could change it
         if after.text == ".":
             return len(seq) >= 5 and seq[3].text in ("size", "empty") and seq[4].text == "("
         if after.text == "[":
@@ -723,6 +793,9 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
             return True
         return False
 
+    for k in ks:
+        if tokens[k].kind == "id" and tokens[k].text in ("swap", "exchange"):
+            errs.append(f"{tokens[k].line}: no swap/exchange in the fake")
     _check_names(tokens, ks, deny, SAFE_FAKE_CALLS, errs, extra=gcfg)
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
 
@@ -750,16 +823,38 @@ def test_rule(base: str, tokens, lines: set[int]) -> list[str]:
         t = tokens[k]
         ok = False
         if it is not None and it.kind == "function" and it.name.startswith("TEST"):
-            heads = [x.text for x in it.head if x.kind == "id"]
-            name = tuple(heads[1:3]) if len(heads) >= 3 else ()
-            ok = name not in base_tests
+            shape = [x.text for x in it.head if x.kind != "comment"]
+            well_formed = (
+                len(shape) == 6
+                and shape[:2] == ["TEST", "("]
+                and shape[3] == ","
+                and shape[5] == ")"
+                and re.fullmatch(r"[A-Za-z]\w*", shape[2]) is not None
+                and re.fullmatch(r"[A-Za-z]\w*", shape[4]) is not None
+            )
+            if not well_formed:
+                errs.append(f"{t.line}: a new test is written TEST(Suite, Name)")
+                continue
+            if "DISABLED_" in shape[2] + shape[4]:
+                errs.append(f"{t.line}: a new test may not be disabled")
+                continue
+            ok = (shape[2], shape[4]) not in base_tests
         elif it is not None and it.kind == "decl" and it.name == "INSTANTIATE_TEST_SUITE_P":
             first_paren = next((j for j in range(it.start, it.end) if tokens[j].text == "("), None)
-            ok = first_paren is not None and first_paren < k < it.end
+            ok = (
+                first_paren is not None
+                and first_paren < k < it.end
+                and t.text not in ("[", "return")
+            )
         if not ok:
             errs.append(
                 f"{t.line}: test changes only in new TEST(...) blocks or new entries of an existing suite"
             )
+    for k in ks:
+        if tokens[k].kind == "id" and (
+            tokens[k].text.startswith("GTEST_SKIP") or tokens[k].text.startswith("DISABLED_")
+        ):
+            errs.append(f"{tokens[k].line}: new tests may not skip or disable themselves")
     _check_names(tokens, ks, deny, SAFE_TEST_CALLS, errs)
     errs += knob_rule(tokens, ks)
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
@@ -799,6 +894,11 @@ def knob_rule(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
                 errs.append(
                     f'{t.line}: with_fake\'s knobs must be {{"KEY", "value"}} pairs of single string literals'
                 )
+                continue
+            for key in inner[1::6]:
+                name = key.text[1:-1]
+                if not re.fullmatch(r"RDC_FAKE_[A-Z0-9_]+", name) or name in FILE_KNOBS:
+                    errs.append(f"{t.line}: not a knob new tests may set: {c.sanitize(name, 40)}")
         if t.kind == "id" and t.text in ("emplace_back", "push_back", "append"):
             prev, _ = _sig_neighbors(tokens, k)
             if prev is not None and prev.text in (".", "->"):
@@ -859,7 +959,11 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
                 return None
             if (it.kind, it.name) in base_items:
                 return "an existing function's signature"
-            words = {x.text for x in it.head}
+            words = set()
+            for x in it.head:
+                if x.text == "(":
+                    break
+                words.add(x.text)
             if anonymous or "static" in words or "inline" in words:
                 return None
             return "a new function must be static, inline or in an anonymous namespace"
@@ -1282,7 +1386,8 @@ def g6_fake(ctx: Ctx) -> Result:
         if d.get("decision") != "implement" or (d.get("source") or {}).get("kind") == "profiler":
             continue
         tname = d.get("test")
-        body = tests.get(tname) if isinstance(tname, str) else None
+        by_name = {key.split(".", 1)[-1]: b for key, b in tests.items()}
+        body = (tests.get(tname) or by_name.get(tname)) if isinstance(tname, str) else None
         if body is None:
             r.errors.append(
                 f"{d.get('rdc_field')}: its test {c.sanitize(tname, 60)} is not a new TEST"
@@ -1316,7 +1421,8 @@ def new_test_bodies(ctx: Ctx) -> dict[str, str]:
         if it.kind == "function" and it.name.startswith("TEST") and it.body:
             ids = [x.text for x in it.head if x.kind == "id"]
             if len(ids) >= 3 and (ids[1], ids[2]) not in known:
-                out[ids[2]] = " ".join(x.text for x in tokens[it.body[0] : it.body[1] + 1])
+                body = " ".join(x.text for x in tokens[it.body[0] : it.body[1] + 1])
+                out[f"{ids[1]}.{ids[2]}"] = body
     return out
 
 
@@ -1334,7 +1440,7 @@ def g7_symbols(ctx: Ctx) -> Result:
     )  # {tu: {"base": info|None, "head": info|None, "log": str}}
     for tu, info in objs.items():
         base, head = info.get("base"), info.get("head")
-        if head is None:
+        if head is None and base is not None:
             r.errors.append(
                 f"{Path(G7_TUS[tu]).name} does not compile: {first_errors(info.get('log', ''))}"
             )
@@ -1466,19 +1572,6 @@ def g8_changelog(ctx: Ctx) -> Result:
 # ---------------------------------------------------------------------------
 # G9 summary
 # ---------------------------------------------------------------------------
-SUMMARY_KEYS = {
-    "dme",
-    "decision",
-    "rdc_field",
-    "reference_field",
-    "source",
-    "xcc_scope",
-    "units",
-    "evidence",
-    "test",
-}
-
-
 def g9_summary(ctx: Ctx) -> Result:
     r = Result()
     s = ctx.summary
@@ -1489,8 +1582,8 @@ def g9_summary(ctx: Ctx) -> Result:
     rows = mapping_rows(ctx.text("head", c.MAPPING) or "{}")
     implemented = set()
     for d in s["metrics"]:
-        if not isinstance(d, dict) or not set(d) <= SUMMARY_KEYS:
-            r.errors.append("each metrics entry has only the documented keys")
+        if not isinstance(d, dict):  # extra keys are ignored: only the documented ones are used
+            r.errors.append("each metrics entry is an object")
             continue
         m = d.get("dme")
         if not isinstance(m, str) or m not in ctx.handled:
@@ -1503,9 +1596,19 @@ def g9_summary(ctx: Ctx) -> Result:
         if decision not in c.DECISIONS:
             r.errors.append(f"{m}: decision must be one of {', '.join(c.DECISIONS)}")
             continue
-        for key in ("evidence", "xcc_scope", "test", "reference_field"):
-            if d.get(key) is not None and (not isinstance(d[key], str) or len(d[key]) > 600):
-                r.errors.append(f"{m}: {key} must be a string of at most 600 characters")
+        # Free text is shortened for display, so only its type matters here.
+        for key, limit in (
+            ("evidence", None),
+            ("xcc_scope", None),
+            ("test", 200),
+            ("reference_field", 200),
+        ):
+            value = d.get(key)
+            if value is not None and (not isinstance(value, str) or (limit and len(value) > limit)):
+                r.errors.append(
+                    f"{m}: {key} must be a string"
+                    + (f" of at most {limit} characters" if limit else "")
+                )
         src = d.get("source")
         if decision == "implement":
             if (
@@ -1536,9 +1639,6 @@ def g9_summary(ctx: Ctx) -> Result:
     fresh = set(new_fields(ctx))
     if implemented != fresh:
         r.errors.append("implement decisions must name exactly the new enumerators")
-    notes = s.get("notes")
-    if notes is not None and (not isinstance(notes, str) or len(notes) > 2000):
-        r.errors.append("notes must be a string of at most 2000 characters")
     return r
 
 
@@ -1558,6 +1658,9 @@ def g10_tests(ctx: Ctx) -> Result:
         r.errors.append(
             "test output may not contain workflow commands (lines starting with :: or ##[)"
         )
+    if run.get("timed_out"):
+        r.errors.append("the field-value tests timed out")
+        return r
     if not run["passed"]:
         failed = re.findall(r"^\[  FAILED  \] (\S+)", run["log"], re.MULTILINE)
         r.errors.append(
@@ -1579,19 +1682,30 @@ def g10_tests(ctx: Ctx) -> Result:
     if not tests:
         r.errors.append("an implemented amd-smi field needs a new TEST in test_field_values.cc")
         return r
-    mutant = ctx.runner.unit_tests(mutant=True, filter_tests=[f"*.{t}" for t in tests])
-    if not mutant["built"]:
-        r.notes.append("mutant build failed: listed under Needs validation")
+    ran_ok = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", run["log"], re.MULTILINE))
+    for t in tests:
+        if t not in ran_ok:
+            r.errors.append(f"{t} did not run and pass (a new test may not be skipped or disabled)")
+    if r.errors:
+        return r
+    mutant = ctx.runner.unit_tests(mutant=True, filter_tests=tests)
+    if not mutant["built"] or mutant.get("timed_out"):
+        why = "did not build" if not mutant["built"] else "timed out"
+        r.notes.append(
+            f"the test run against the unchanged fetcher {why}: listed under Needs validation"
+        )
         ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
         return r
-    if mutant.get("timed_out"):
-        return r
-    passed = set(re.findall(r"^\[       OK \] \S+\.(\w+)", mutant["log"], re.MULTILINE))
+    log = mutant["log"]
+    passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", log, re.MULTILINE))
+    failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", log, re.MULTILINE))
     for t in tests:
         if t in passed:
             r.errors.append(
                 f"{t} passes without the change to RdcMetricFetcherImpl.cc, so it does not test it"
             )
+        elif t not in failed:
+            r.errors.append(f"{t} did not run against the unchanged fetcher")
     return r
 
 
@@ -1607,7 +1721,10 @@ def tail_failures(log: str, limit: int = 400) -> str:
 # ---------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------
-STATIC = ("G1", "G1b", "G2", "G9")
+# Gates that read files only; publish re-runs them on the patch. The others compile or run it.
+STATIC = ("G1", "G1b", "G2", "G5", "G6", "G8", "G9")
+EXECUTING = ("G4", "G7", "G10")
+ALL = ("G1", "G1b", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10")
 
 
 def g3_or_missing(ctx: Ctx, report: dict | None) -> Result:
@@ -1626,27 +1743,31 @@ def validate(
     only: tuple[str, ...] | None = None,
 ) -> dict:
     gates = [
+        # The static gates first: the others compile and run the change only when these pass.
         ("G1", lambda: g1_paths(ctx)),
         ("G1b", lambda: g1b_content(ctx)),
         ("G2", lambda: g2_mapping(ctx, dme_metrics)),
-        ("G3", lambda: g3_or_missing(ctx, report)),
-        ("G4", lambda: g4_enum(ctx, base_values or {})),
         ("G5", lambda: g5_fields(ctx)),
         ("G6", lambda: g6_fake(ctx)),
-        ("G7", lambda: g7_symbols(ctx)),
         ("G8", lambda: g8_changelog(ctx)),
         ("G9", lambda: g9_summary(ctx)),
+        ("G3", lambda: g3_or_missing(ctx, report)),
+        ("G4", lambda: g4_enum(ctx, base_values or {})),
+        ("G7", lambda: g7_symbols(ctx)),
         ("G10", lambda: g10_tests(ctx)),
     ]
     out = {}
     for name, fn in gates:
         if only and name not in only:
             continue
+        if name in EXECUTING and any(not out[s]["ok"] for s in STATIC if s in out):
+            out[name] = {"ok": True, "errors": [], "notes": ["not run: the static checks failed"]}
+            continue
         try:
             res = fn()
         except c.StepError as e:
             res = Result(errors=[str(e)])
-        except (ValueError, KeyError, StopIteration, SyntaxError) as e:  # a malformed file
+        except Exception as e:  # noqa: BLE001 - a malformed file: the gate fails, the run goes on
             res = Result(
                 errors=[f"cannot check: {c.sanitize(type(e).__name__ + ' ' + str(e), 200)}"]
             )

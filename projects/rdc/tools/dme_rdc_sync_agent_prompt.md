@@ -65,12 +65,20 @@ Rules:
   or from pointers (`reinterpret_cast`, `uintptr_t`), no function pointers, no `__builtin_*`, no
   attributes, no raw strings. Files, environment variables, processes, sockets and time functions
   are off limits (the gates reject them). The token `remove` is rejected too: use a loop.
+- Edits only add: never delete, move or comment out existing code (comments do not count as
+  code).
+- String literals use no escapes other than `\n`, `\t`, `\\`, `\"` and `\'`. No `#`, `##` or
+  digraphs such as `<%` outside comments.
+- A field whose name is also a function, such as `.write` or `.open`, may be read
+  (`links[0].write`), but never called or put in parentheses on its own.
 
 ## Testing an amd-smi field
 
 Add one `TEST(FieldValues, ...)` at the end of `tests/unit/test_field_values.cc`, before the closing
 `}  // namespace`, that reads the field through `with_fake` and asserts the exact value the fake
-serves:
+serves. Write it as `TEST(Suite, Name)`: no `TEST_P`, `TEST_F`, `DISABLED_` or `GTEST_SKIP`. The
+test may use the helpers `with_fake`, `Knobs`, `Gpu0`, `dirty_value`, `handle_of`, `kHzPerMHz`
+and `partition`, and `SCOPED_TRACE` messages may be built with `+`:
 
 ```cpp
 TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
@@ -100,7 +108,7 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   starts with `if (auto st = enter(__func__, processor_handle, &p, out)) return done(st);` like the
   others. Call only the helpers enter, enter_global, done, V, lookup_proc, lookup_socket, poison,
   sentinel, fill_sentinel, counter_ms, now_ms, and read only `g_cfg.gpus`, `g_cfg.parts`,
-  `g_cfg.gfxclks`, `g_state`. Do not change what the fake returns for anything other tests assert
+  `g_cfg.gfxclks`, `g_state` (never pass a `g_cfg` member to a function; no `swap` or `exchange`). Do not change what the fake returns for anything other tests assert
   (for example the values `tests/ci/test_fake_gpu_not_available.py` expects to be N/A).
 
 Profiler fields have no unit test; they are marked "not yet validated on hardware" in the PR.
@@ -111,7 +119,8 @@ If you implement a field, add ONE entry to the first `## RDC ... for ROCm ...` s
 `projects/rdc/CHANGELOG.md`, under `### Added` (add that heading above `### Changed` if it is
 missing): a `- ` summary line naming the new field(s) by their public names, and at most one
 `  - ` line under it. Say what users get. Use only letters, digits, spaces and `_.,:;()/%+'*` and
-backticks; no square brackets, double quotes, `<`, `>`, `#`, `&` or `=`; write uW for microwatts.
+backticks and `-`; no square brackets, double quotes, `<`, `>`, `#`, `&` or `=`; write uW for
+microwatts.
 Mark a profiler field "(not yet validated on hardware)". No amd-smi function or file names.
 
 ## When you are done
@@ -130,4 +139,4 @@ Your final message must be ONLY this JSON object (no prose, no code fence):
 Gates check your change after you finish (paths, content rules, mapping style, the sync check,
 enumerator values, every touchpoint, the fake, compile and symbols, CHANGELOG, this JSON, and the
 unit tests, also on the unchanged fetcher, where your new test must fail). If they reject it you get
-their messages and one more chance.
+their messages and another round (at most three rounds in all).

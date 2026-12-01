@@ -46,6 +46,8 @@ MAX_BODY = 8 * 1024 * 1024
 MAX_TOTAL_IN = 400 * 1024 * 1024
 MAX_RESPONSE = 64 * 1024 * 1024
 MAX_CONCURRENT = 4
+MAX_CONNECTIONS = 32
+IDLE_TIMEOUT = 60
 CONNECT_TIMEOUT = 30
 READ_TIMEOUT = 600
 FORWARDED = ("content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-app")
@@ -102,6 +104,19 @@ class Upstream:
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
+    def process_request(self, request, client_address):
+        # Bound the root threads any local process can make the proxy start.
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
     def __init__(
         self,
         upstream: Upstream,
@@ -125,6 +140,7 @@ class ProxyServer(ThreadingHTTPServer):
         self.context = context
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.round_token = ""
         self.round_requests = 0
         self.stats = {
@@ -139,8 +155,8 @@ class ProxyServer(ThreadingHTTPServer):
     def write_stats(self) -> None:
         if self.state is None:
             return
-        tmp = self.state / f".stats.{threading.get_ident()}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        tmp = self.state / f".stats.{threading.get_ident()}.{os.urandom(4).hex()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(json.dumps(self.stats, sort_keys=True))
         os.replace(tmp, self.state / "stats.json")
@@ -186,8 +202,16 @@ class ProxyServer(ThreadingHTTPServer):
             return ""
 
 
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key")  # the gateway might read the other one
+    return dict(pairs)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = IDLE_TIMEOUT  # a client that sends nothing is dropped
     server: ProxyServer
 
     def log_message(self, format, *args):  # noqa: A002 - no request logs: counters only
@@ -236,10 +260,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny(413, "size")
         body = self.rfile.read(length)
         try:
-            model = json.loads(body).get("model")
+            model = json.loads(body, object_pairs_hook=_no_duplicates).get("model")
         except (ValueError, AttributeError):
             return self._deny(400, "body")
-        if not isinstance(model, str) or model.lower() not in self.server.models:
+        if (
+            not isinstance(model, str)
+            or not model.isascii()
+            or model.lower() not in self.server.models
+        ):
             shown = re.sub(r"[^A-Za-z0-9._-]", "?", str(model))[:64]
             return self._deny(403, f"model {shown}")
         why = self.server.take(token, len(body))
@@ -266,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
             conn = upstream.connect(self.server.context)
             conn.request("POST", upstream.prefix + target, body, headers)
             resp = conn.getresponse()
-        except (OSError, http.client.HTTPException, ssl.SSLError) as err:
+        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError) as err:
             self.server.count("status", "upstream_" + type(err).__name__)
             return self._reply(502, "upstream unreachable")
         try:
@@ -301,6 +329,8 @@ class Handler(BaseHTTPRequestHandler):
                     sent += len(chunk)
                 if sent >= MAX_RESPONSE:
                     self.server.count("denied", "response")
+                    with self.server.lock:
+                        self.server.stats["cap_hits"] += 1
                     self.close_connection = True
                 else:
                     self.wfile.write(b"0\r\n\r\n")
@@ -310,8 +340,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    @staticmethod
-    def _response_headers(resp) -> list[tuple[str, str]]:
+    def _response_headers(self, resp) -> list[tuple[str, str]]:
         out = []
         for name, value in resp.getheaders():
             low = name.lower()
@@ -321,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                 or low.startswith("ocp-apim")
                 or low == "location"
             ):
+                continue
+            if self.server.key in value or "key" in low:
                 continue
             out.append((name, value))
         return out

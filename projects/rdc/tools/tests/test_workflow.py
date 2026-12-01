@@ -7,10 +7,8 @@ from __future__ import annotations
 import json
 import re
 
-import pytest
+import yaml  # noqa: E402 - python3-yaml; the lint must never skip
 from conftest import REPO, TOOLS
-
-yaml = pytest.importorskip("yaml")
 
 WORKFLOW = REPO / ".github/workflows/rdc-dme-sync-check.yml"
 TEXT = WORKFLOW.read_text()
@@ -113,3 +111,66 @@ def test_formatter_pins_match_pre_commit_and_carry_hashes():
     got = dict(re.findall(r"^([a-z-]+)==(\S+) \\$", req, re.M))
     assert got == want
     assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", req)) >= len(want)
+
+
+def cli_calls():
+    """(job, step id, subcommand, flags) of each dme_rdc_sync_agent.py call in the workflow."""
+    for job, step in steps():
+        script = step.get("run", "").replace("\\\n", " ")
+        for m in re.finditer(r"dme_rdc_sync_agent\.py\"? (\S+)([^\n]*)", script):
+            yield job, step.get("id"), m.group(1), re.findall(r"(--[a-z-]+)", m.group(2))
+
+
+def test_the_workflow_calls_the_cli_with_flags_it_has():
+    import dme_rdc_sync_agent as cli
+
+    parser = cli.build_parser()
+    subs = next(a for a in parser._actions if a.dest == "cmd").choices
+    calls = list(cli_calls())
+    assert {sub for _, _, sub, _ in calls} >= {
+        "resolve",
+        "plan",
+        "run",
+        "publish",
+        "assert-pr",
+        "tidy",
+        "pr-check",
+    }
+    for job, _, sub, flags in calls:
+        known = {o for a in subs[sub]._actions for o in a.option_strings}
+        assert set(flags) <= known, (job, sub, set(flags) - known)
+
+
+def test_every_step_output_the_workflow_reads_is_one_the_tools_write():
+    from dme_sync import common as c
+
+    written_by = {
+        "resolve": set(c._OUTPUT_RES),
+        "plan": set(c._OUTPUT_RES),
+        "run": set(c._OUTPUT_RES),
+        "prep": set(c._OUTPUT_RES),
+        "pr": {"number"},
+        "app": {"token"},
+    }
+    for step_id, name in re.findall(r"steps\.(\w+)\.outputs\.(\w+)", TEXT):
+        assert name in written_by.get(step_id, set()), (step_id, name)
+    check_outputs = JOBS["check"]["outputs"]
+    for name in re.findall(r"needs\.check\.outputs\.(\w+)", TEXT):
+        assert name in check_outputs, name
+    for name, expr in check_outputs.items():
+        assert expr == f"${{{{ steps.plan.outputs.{name} }}}}" and name in c._OUTPUT_RES, name
+
+
+def test_the_plan_emits_only_declared_outputs(tmp_path, monkeypatch):
+    from dme_sync import plan
+
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    env = {"GITHUB_EVENT_NAME": "schedule", "GITHUB_REF_NAME": "develop", "GITHUB_RUN_ID": "1"}
+    inputs = plan.resolve(env)
+    result = plan.compute(
+        inputs, {"unmapped_dme_metrics": ["GPU_A"]}, {"GPU_A"}, {}, {"open_prs": []}
+    )
+    plan.emit_all(inputs, result, "0" * 40, "1" * 40)
+    names = {ln.split("=", 1)[0] for ln in (tmp_path / "out").read_text().splitlines()}
+    used = set(re.findall(r"steps\.plan\.outputs\.(\w+)", TEXT))
+    assert used <= names
