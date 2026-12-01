@@ -62,9 +62,18 @@ def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
     res = gates.validate(ctx, only=("G4", "G7", "G10", "G11"))
     assert set(res) == {"G4", "G7", "G10", "G11"}
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
-    assert res["G10"]["notes"] == [] and not ctx.results.get("needs_validation")
-    # No gate skipped part of its work (a base that does not build, a probe that did not run).
-    assert {k: v["notes"] for k, v in res.items()} == {k: [] for k in res}
+    # The fake's energy counter grows with time, so that test checks no Gpu0 reading and G10
+    # cannot change one: it says so. No gate skipped any other part of its work.
+    notes = {k: v["notes"] for k, v in res.items()}
+    if slug == "energy":
+        assert notes.pop("G10") == [
+            "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
+            "test the value: listed under Needs validation"
+        ]
+        assert ctx.results.get("needs_validation") == ["RDC_FI_GPU_ENERGY"]
+    else:
+        assert not ctx.results.get("needs_validation")
+    assert notes == {k: [] for k in notes}
 
 
 def test_empty_change_fails(s2_cases, tmp_path):
@@ -565,33 +574,6 @@ BAD = [
         "G1b",
     ),
     (
-        "a new reading named only in a streamed message",
-        "jpeg",
-        TEST,
-        "replace",
-        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
-        "    EXPECT_GE(value.value.l_int, 0) << Gpu0::JPEG_BUSY_PCT;\n",
-        "G6",
-    ),
-    (
-        "a tautology naming the new reading",
-        "jpeg",
-        TEST,
-        "replace",
-        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
-        "    EXPECT_EQ(true || value.value.l_int == Gpu0::JPEG_BUSY_PCT, true);\n",
-        "G6",
-    ),
-    (
-        "a comparison of constants naming the new reading",
-        "jpeg",
-        TEST,
-        "replace",
-        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
-        "    EXPECT_EQ(Gpu0::JPEG_BUSY_PCT, Gpu0::JPEG_BUSY_PCT);\n",
-        "G6",
-    ),
-    (
         "a static const set from a call",
         "energy",
         FETCHER,
@@ -616,6 +598,15 @@ BAD = [
         "after",
         "      value->status = amdsmi_get_cpu_cclk_limit(processor_handle, &cclk);\n",
         "      (void)cclk;\n",
+        "G1b",
+    ),
+    (
+        "a new field that uses a fetcher member",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      (void)async_metrics_.size();\n",
         "G1b",
     ),
     (
@@ -802,18 +793,16 @@ EXPECT = {
     "g_cfg passed to a call": "g_cfg may only be read",
     "static only in a default argument": "must be static, inline",
     "a new field added to the bulk set": "stay as they are",
-    "a static const latching an argument": "only literals and constants",
-    "a static const array of runtime ids": "only literals and constants",
-    "a static const reference to state": "no static const references",
+    "a static const latching an argument": "except static constexpr",
+    "a static const array of runtime ids": "except static constexpr",
+    "a static const reference to state": "except static constexpr",
     "const_cast on a constant": "'const_cast' is not allowed",
     "an edit inside bulk_fetch_smi_fields": "stay as they are",
-    "a new reading named only in a streamed message": "a new reading must be asserted",
-    "a tautology naming the new reading": "a new reading must be asserted",
-    "a comparison of constants naming the new reading": "a new reading must be asserted",
-    "a static const set from a call": "only literals and constants",
-    "a static const pointer that can be repointed": "pointer must itself be const",
+    "a static const set from a call": "except static constexpr",
+    "a static const pointer that can be repointed": "except static constexpr",
     "an edit under ENABLE_ESMI_LIB": "not built by the gates",
-    "a new reading named only in a comment": "a new reading must be asserted by a new test",
+    "a new reading named only in a comment": "a new reading must be checked by a new test",
+    "a new field that uses a fetcher member": "may not use the fetcher's member async_metrics_",
 }
 
 
@@ -851,12 +840,12 @@ NEW_MEMBER = (
 )
 GOOD = [
     (
-        "a static const local",
+        "a static constexpr local",
         "energy",
         FETCHER,
         "after",
         IN_FETCHER,
-        "      static const int kScale = 1000;\n      (void)kScale;\n",
+        "      static constexpr int kScale = 1000;\n      (void)kScale;\n",
     ),
     (
         "g_cfg read through a const reference",
@@ -925,31 +914,31 @@ GOOD = [
     ),
     ("new fake member", "energy", FAKE, "after", AFTER_KFD, NEW_MEMBER),
     (
-        "constexpr static and const static",
+        "constexpr static and static constexpr",
         "energy",
         FETCHER,
         "after",
         IN_FETCHER,
-        "      constexpr static int kTwo = 2;\n      const static int kThree = 3;\n"
+        "      constexpr static int kTwo = 2;\n      static constexpr int kThree = 3;\n"
         "      (void)(kTwo + kThree);\n",
     ),
     (
-        "a static const table and a const pointer",
+        "a static constexpr table and a string",
         "energy",
         FETCHER,
         "after",
         IN_FETCHER,
-        "      static const uint32_t kScale[] = {1, 10, 100};\n"
-        '      static const char* const kName = "x";\n      (void)kScale;\n      (void)kName;\n',
+        "      static constexpr uint32_t kScale[] = {1, 10, 100};\n"
+        '      static constexpr const char* kName = "x";\n      (void)kScale;\n      (void)kName;\n',
     ),
     (
-        "a static const table of pairs and constants",
+        "a static constexpr table of pairs and constants",
         "energy",
         FETCHER,
         "after",
         IN_FETCHER,
-        '      static const std::pair<int, const char*> kT[] = {{1, "a"}};\n'
-        "      static const uint64_t kGiB = 1024ULL * 1024 * 1024;\n"
+        '      static constexpr std::pair<int, const char*> kT[] = {{1, "a"}};\n'
+        "      static constexpr uint64_t kGiB = 1024ULL * 1024 * 1024;\n"
         "      (void)kT;\n      (void)kGiB;\n",
     ),
     (
@@ -1288,18 +1277,53 @@ def test_esmi_lines_follow_the_condition():
     assert lines("#ifdef X\na;\n#endif\n") == set()
 
 
-def test_value_assertions_ignore_messages_and_tautologies():
-    code = (
-        "EXPECT_EQ(v, Gpu0::A * 2); EXPECT_GE(v, 0) << Gpu0::B; "
-        "EXPECT_EQ(true || v == Gpu0::C, true); ASSERT_NEAR(f(v), Gpu0::D, 0.5);"
-        " EXPECT_EQ(Gpu0::E, Gpu0::E); EXPECT_EQ(static_cast<int64_t>(Gpu0::F) * kHz, 7);"
-        " EXPECT_EQ(value.value.l_int, Gpu0::G * kHzPerMHz);"
+def test_g11_skips_only_a_first_read_that_warms_up_the_same_way_in_both_base_runs():
+    def log(*rows):
+        return "".join(f"DMESYNC {how} 0 {name} 0 {st} 0 {val}\n" for how, name, st, val in rows)
+
+    def run(base1, base2, head):
+        return {
+            "built": True,
+            **{
+                k: {"rc": 0, "timed_out": False, "log": v}
+                for k, v in (("base1", base1), ("base2", base2), ("head", head))
+            },
+        }
+
+    # An asynchronous read: not ready at first in both base runs, then data.
+    warm = [("P0", "RDC_FI_A", 1, "0"), ("P1", "RDC_FI_A", 0, "5")]
+    # A counter that grows with time: the first read differs between the base runs.
+    grow1 = [("P0", "RDC_FI_B", 0, "100"), ("P1", "RDC_FI_B", 0, "150")]
+    grow2 = [("P0", "RDC_FI_B", 0, "250"), ("P1", "RDC_FI_B", 0, "300")]
+    head = [("P0", "RDC_FI_A", 0, "5"), ("P1", "RDC_FI_A", 0, "5")]
+    head += [("P0", "RDC_FI_B", 0, "9999"), ("P1", "RDC_FI_B", 0, "200")]
+    changed, problem = gates._probe_diffs(run(log(*warm, *grow1), log(*warm, *grow2), log(*head)))
+    assert problem == ""
+    assert changed == [("P0", "RDC_FI_B", "0")]
+
+
+def test_named_readings_count_only_code():
+    code = 'EXPECT_EQ(v, Gpu0::A);  // Gpu0::B\nconst char* s = "Gpu0::C";\nf(Gpu0 :: D);\n'
+    assert gates.named_readings(code) == {"A", "D"}
+
+
+def test_fetcher_members_are_the_header_data_members():
+    from conftest import REPO
+
+    header = (REPO / "projects/rdc/include/rdc_lib/impl/RdcMetricFetcherImpl.h").read_text()
+    members = gates.fetcher_members(header)
+    assert {"async_metrics_", "smi_data_", "mem_activity_cache_", "async_fetching"} <= members
+    assert not members & {"get_smi_data", "now", "fetch_smi_field", "RdcMetricFetcherImpl"}
+
+
+def test_guarded_tokens_see_a_change_in_the_bulk_body_but_not_in_a_comment():
+    base = (
+        "void RdcMetricFetcherImpl::bulk_fetch_smi_fields() {\n  a();\n}\n"
+        "static int other() { return 1; }\n"
     )
-    assert gates.value_assertions(code) == [
-        "v, Gpu0::A * 2",
-        "f(v), Gpu0::D, 0.5",
-        "value.value.l_int, Gpu0::G * kHzPerMHz",
-    ]
+    assert gates.guarded_tokens(base) == gates.guarded_tokens(base.replace("a();", "a();  // x"))
+    assert gates.guarded_tokens(base) == gates.guarded_tokens(base.replace("return 1", "return 2"))
+    assert gates.guarded_tokens(base) != gates.guarded_tokens(base.replace("a();", "a(); b();"))
 
 
 def test_reflow_pairs_only_inside_one_changed_block():
@@ -1376,6 +1400,50 @@ def test_g11_fails_the_calls_as_not_supported_too(s2_cases, tmp_path):
         "reads of existing fields changed" in e and "RDC_FI_GPU_TEMP" in e
         for e in errors(res, "G11")
     ), res["G11"]
+
+
+WEAK_CHECKS = [
+    ("a streamed message", "    EXPECT_GE(value.value.l_int, 0) << Gpu0::JPEG_BUSY_PCT;\n"),
+    ("an || tautology", "    EXPECT_EQ(true || value.value.l_int == Gpu0::JPEG_BUSY_PCT, true);\n"),
+    ("a comparison of constants", "    EXPECT_EQ(Gpu0::JPEG_BUSY_PCT, Gpu0::JPEG_BUSY_PCT);\n"),
+    (
+        "a laundered comparison",
+        "    EXPECT_EQ(value.value.l_int, value.value.l_int + Gpu0::JPEG_BUSY_PCT -\n"
+        "                                     Gpu0::JPEG_BUSY_PCT);\n",
+    ),
+    (
+        "a tolerance that admits anything",
+        "    EXPECT_NEAR(value.value.l_int, 0, Gpu0::JPEG_BUSY_PCT * 1e12);\n",
+    ),
+]
+
+
+@needs_build
+@pytest.mark.parametrize("what,check", WEAK_CHECKS, ids=[w for w, _ in WEAK_CHECKS])
+def test_g10_refuses_a_test_that_does_not_check_the_value(s2_cases, tmp_path, what, check):
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    edit(head, TEST, "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n", check)
+    res = gates.validate(case.ctx(head=head, run=True), only=("G6", "G10"))
+    assert res["G6"]["ok"], res["G6"]
+    assert any(
+        "still passes when the fake's JPEG_BUSY_PCT readings change" in e
+        for e in errors(res, "G10")
+    ), (what, res["G10"])
+
+
+@needs_build
+def test_g10_accepts_a_value_checked_through_a_local(s2_cases, tmp_path):
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        TEST,
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    const int64_t want = Gpu0::JPEG_BUSY_PCT;\n    EXPECT_EQ(value.value.l_int, want);\n",
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G6", "G10"))
+    assert res["G6"]["ok"] and res["G10"]["ok"], (res["G6"], res["G10"])
 
 
 TOP_OF_FETCH = (
@@ -1490,7 +1558,7 @@ class StubRunner:
     def __init__(self, full, alone, mutant):
         self.full, self.alone, self.mutant = full, alone, mutant
 
-    def unit_tests(self, mutant=False, filter_tests=None, also_filter=None):
+    def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
         if mutant:
             return {"built": True, "passed": False, "log": self.mutant, "timed_out": False}
         return {

@@ -76,7 +76,14 @@ class Runner:
             from . import sandbox
 
             sandbox.kill_user(self.user)
-        shutil.rmtree(d, ignore_errors=True)
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+        except RecursionError:
+            pass
+        if os.path.lexists(d):
+            from . import sandbox
+
+            raise sandbox.SandboxError(f"{d.name}: the step directory could not be removed")
 
     def exec(
         self,
@@ -216,6 +223,7 @@ class Runner:
         mutant: bool = False,
         filter_tests: list[str] | None = None,
         also_filter: list[str] | None = None,
+        shift: list[str] | None = None,
     ) -> dict:
         d = self._step_dir(("base", "head") if mutant else ("head",))
         try:
@@ -242,6 +250,15 @@ class Runner:
                     env=env,
                 )
                 res["alone"] = {"passed": rc == 0, "log": out, "timed_out": timed_out}
+            if shift and also_filter and not res["timed_out"]:
+                # The same tests with these readings changed in the fake (G10's value check).
+                rc, out, timed_out = self.exec(
+                    [args[0], "--gtest_filter=" + ":".join(also_filter)],
+                    cwd=rdc,
+                    timeout=180,
+                    env={**env, "DMESYNC_FAKE_SHIFT": ",".join(shift)},
+                )
+                res["shifted"] = {"passed": rc == 0, "log": out, "timed_out": timed_out}
             return res
         finally:
             self._done(d)

@@ -83,16 +83,16 @@ The gates run before anything is published:
 | Gate | Checks |
 |---|---|
 | G1 | Only those files changed, and the change stays within the size limits. |
-| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, casts to pointers, file or process calls, state kept between calls (static locals, `thread_local`, atomics), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
+| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, casts to pointers, file or process calls, state kept between calls (static locals other than `static constexpr`, `thread_local`, atomics, the fetcher's data members), code under `#ifdef ENABLE_ESMI_LIB` (the gates do not build it), or other risky tokens. Fake knobs that name files are refused. |
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
 | G4 | No existing enumerator moves. New enumerators are appended and match `rdc_bootstrap.py`. |
 | G5 | Each new field is described, served and wired like its reference field. Only new fields gain rows, profiler entries or list entries, and the fetcher names each new field in code. |
-| G6 | The fake supports each newly called `amdsmi_get_*`, each new reading is asserted (in an `EXPECT_` or `ASSERT_`), and each new test reads its field. |
+| G6 | The fake supports each newly called `amdsmi_get_*`, each new reading is named in a new test (`Gpu0::NAME` in its code), and each new test reads its field. |
 | G7 | Each changed source file compiles (a change to `fake_values.inc` or `rdc_field.data` compiles the files that include it). New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
-| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher. |
+| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher and when the fake readings it names change (`DMESYNC_FAKE_SHIFT`). A new test that names no reading, for a reading that grows with time, is listed under Needs validation. |
 | G11 | Every existing field reads the same with the base fetcher and fake as with the changed ones: on 4 and 8 GPUs, 2 GPUs of 4 partitions and 1 GPU of 8; with the fetcher's getters returning "not available" values, writing nothing, or failing; and with failing GPU metrics. One entity past the last is read too, one at a time and in a bulk fetch, and the new fields are read first, so state they leave behind shows. A value that changes between two base runs (a counter) must keep one of their statuses and stay within their range. |
 
 The compile and test gates (G4, G7, G10, G11) run only after the file checks
@@ -211,7 +211,8 @@ gateway key.
 - A self-test proves that neither user can do any of these: read the proxy's
   environment, read the token or the proxy's state, reach the Docker socket,
   or write or own the runner's command files, the job's work directories, or
-  their parents.
+  their parents (a sticky parent such as `/tmp` only if they own it or the
+  child).
 - Every process of those users has limits: 512 processes, 256 MB per file,
   CPU time, and 8 GB of memory for gate steps. The process limit counts per
   uid on the host, so other containers on the runner that use those uids share
@@ -286,10 +287,12 @@ like any other RDC change.
   values the fakes never produce, passes it. The PR's diff shows it to the
   reviewer.
 - **The self-test does not walk what other jobs left on the runner**: the
-  workspace, the runner's temp directory and the caches in the job's home
-  (lsttserver2-runner2 has ccache directories there that everyone can write).
-  No later step of this job reads them, and whatever everyone can write there
-  is open to every job on the runner already.
+  workspace, the runner's temp directory and the caches in the job's home. No
+  later step of this job reads them. Code the gates run is model-written and
+  runs as a confined user, so it could change entries there that everyone may
+  write, and a later job that trusts such an entry (a shared compiler cache,
+  for example) could be affected. Runner owners should keep those caches
+  writable only by their owners.
 - **Agent code run by the gates can fill the runner's disk** while it runs
   (up to 240 s per step and 15 minutes of gates per round, 256 MB per file);
   what it leaves is deleted after each step.

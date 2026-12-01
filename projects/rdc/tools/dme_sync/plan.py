@@ -291,8 +291,15 @@ def bot_prs(repo: str, base: str, state: str) -> list[dict]:
         items += batch
         if len(batch) < 100:
             break
-    # The app opens other automation PRs too; this workflow's titles come from publish.pr_title.
-    items = [i for i in items if re.match(r"(feat|fix|chore)\(rdc\): ", str(i.get("title") or ""))]
+    # The app opens other automation PRs too: an open one is this workflow's if it has its title
+    # (publish.pr_title) or its label (a person may rename it). The closed query asks for the label.
+    if state != "closed":
+        items = [
+            i
+            for i in items
+            if re.match(r"(feat|fix|chore)\(rdc\): ", str(i.get("title") or ""))
+            or LABEL in {str((x or {}).get("name")) for x in i.get("labels") or []}
+        ]
     if state == "closed":
         items = [i for i in items if not (i.get("pull_request") or {}).get("merged_at")]
         items.sort(key=lambda i: i.get("closed_at") or "", reverse=True)

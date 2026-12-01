@@ -431,6 +431,16 @@ print(json.dumps(out))
 """
 
 
+# The runner's command files for the current step (later root steps act on what they hold).
+COMMAND_FILES = (
+    "GITHUB_ENV",
+    "GITHUB_OUTPUT",
+    "GITHUB_PATH",
+    "GITHUB_STATE",
+    "GITHUB_STEP_SUMMARY",
+)
+
+
 def swap_parents(paths: list[str], uids: set[int]) -> set[str]:
     """The parents of paths whose writer could swap the child: every parent, except a sticky
     one where neither the parent nor the child belongs to a uid (the run directory in /tmp)."""
@@ -474,30 +484,26 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     if not os.path.exists(f"/proc/{proxy_pid}/environ"):
         problems.append("the proxy has no environ file (positive control failed)")
     # What later root steps trust: the runner's command files and the job's work dirs.
-    trusted = [
-        os.environ[k]
-        for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
-        + ("RUNNER_TEMP", "GITHUB_WORKSPACE")
-        if os.environ.get(k)
+    commands = [os.environ[k] for k in COMMAND_FILES if os.environ.get(k)]
+    trusted = commands + [
+        os.environ[k] for k in ("RUNNER_TEMP", "GITHUB_WORKSPACE") if os.environ.get(k)
     ]
     trusted += [str(run_dir), str(run_dir / "base"), str(run_dir / "tools"), str(run_dir / "dme")]
     # Where later root steps read code or commands from: this step's command files (their
     # directory keeps every earlier step's files, so it gets the write probe as their parent),
     # the actions, the tool cache and the externals, and git's config in the job's home.
-    roots = [
-        os.environ[k]
-        for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
-        if os.environ.get(k)
-    ]
+    roots = list(commands)
     # The home keeps other jobs' caches (ccache, pip, uv), which no later step of this job
     # reads; the checkout post steps' git reads its config there. The home itself gets the
     # write probe and the owner check.
     home = "/github/home"
     if os.path.isdir(home):
         trusted.append(home)
+        if os.path.isdir(f"{home}/.config"):
+            trusted.append(f"{home}/.config")  # where git's config could be created
         roots += [
             p
-            for p in (f"{home}/.gitconfig", f"{home}/.git-credentials", f"{home}/.config")
+            for p in (f"{home}/.gitconfig", f"{home}/.git-credentials", f"{home}/.config/git")
             if os.path.lexists(p)
         ]
     # Not the workspace: it holds what other jobs left, and this job's checkouts are deleted once

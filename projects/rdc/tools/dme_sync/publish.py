@@ -270,6 +270,8 @@ def pr_body(
         "",
         "Before this PR the workflow ran gates G1-G11 on the change (see the README of "
         "projects/rdc/tools); the publish step ran the file checks again on the patch.",
+        "Read every hunk outside the new case blocks with care: G11 compares the existing "
+        "fields' reads only for the values and calls its fakes produce.",
     ]
     profiler = [
         d["rdc_field"]

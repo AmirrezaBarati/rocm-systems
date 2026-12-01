@@ -343,6 +343,25 @@ def test_bot_prs_refuses_incomplete_search_results_and_skips_other_automation(fa
     )
     assert plan.bot_prs(REPO, "develop", "open") == []
     assert not any(p.endswith("/pulls/3") for _, p, _ in calls())
+    # A person renamed this workflow's PR; its label still marks it.
+    set_responses(
+        {
+            f"repos/{REPO}/pulls?state=open": {"body": []},
+            "search/issues": {
+                "body": {
+                    "items": [
+                        {
+                            "number": 4,
+                            "title": "RDC: energy field",
+                            "labels": [{"name": "rdc-dme-sync"}],
+                        }
+                    ]
+                }
+            },
+            f"repos/{REPO}/pulls/4": {"body": bot_pr(4)},
+        }
+    )
+    assert [p["number"] for p in plan.bot_prs(REPO, "develop", "open")] == [4]
 
 
 def test_bot_prs_takes_the_newest_unmerged_closed_pr(fake_gh):

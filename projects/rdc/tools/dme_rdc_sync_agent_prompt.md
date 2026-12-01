@@ -24,7 +24,8 @@ exporter code that fills it, and the amd-smi call or profiler counter behind it)
   `note` every difference that remains: scope (RDC reads XCC 0 only and DME reports each XCC; a
   node gauge against a per-GPU field; the latest record against all), type (a string against a
   number), and for a raw profiler counter the window (RDC samples each counter for
-  `collection_duration_us_k`, 100 ms, in `RdcRocpBase.h`; DME for its configurable
+  `collection_duration_us_k`, 100 ms, or `simd_utilization_duration_us_k`, 500 ms, in a sample
+  that also reads RDC_FI_PROF_SIMD_UTILIZATION, both in `RdcRocpBase.h`; DME for its configurable
   `SamplingInterval`), so a reader compares rates, not totals. An RDC field that reads another
   call or member is not a match.
 - `implement`: no RDC field reports it, but an amd-smi `amdsmi_get_*` API or an existing rocprofiler
@@ -51,7 +52,8 @@ reference appears in the editable files (Grep for it). Kinds and examples:
 - a rocprofiler counter: `RDC_FI_PROF_ACTIVE_CYCLES`. Only when the counter string is already in
   `temp_field_map_k` in `RdcRocpBase.cc` (`FETCH_SIZE`, `WRITE_SIZE`, `TOTAL_16_OPS`, ...); add a new
   raw field, never an EVAL field, and say in its description and the mapping note that it is a
-  total over RDC's 100 ms window, not DME's. Otherwise the metric is `missing`.
+  total over RDC's sampling window (100 ms, or 500 ms in a sample that also reads
+  RDC_FI_PROF_SIMD_UTILIZATION), not DME's. Otherwise the metric is `missing`.
 
 Rules:
 
@@ -63,8 +65,10 @@ Rules:
 - `RdcSmiLib.cc`: add amd-smi fields to the list in `rdc_telemetry_fields_query`, or they are never
   served.
 - `RdcMetricFetcherImpl.cc`: read it like the reference does, with the same not-supported handling.
-  A small `static` helper function is fine; keep constants inside functions (`static constexpr`,
-  or `static const` holding literals only). Leave code under `#ifdef ENABLE_ESMI_LIB` alone. Call
+  A small `static` helper function is fine; keep constants inside functions as `static constexpr`
+  (no other static locals), and do not use the fetcher's data members (`async_metrics_`,
+  `smi_data_` and the others in RdcMetricFetcherImpl.h). Leave code under
+  `#ifdef ENABLE_ESMI_LIB` alone. Call
   only `amdsmi_get_*` APIs that amdsmi.h declares. Do not add the field to `rdc_bulk_fields`: the
   per-field fetch serves it.
 - `rdc_field.data`: put the row right after the row of the enumerator before yours, with a label and
@@ -105,7 +109,9 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
 
 - `Gpu0::<NAME>` is GPU 0's reading of `FAKE_VALUE(NAME, base, step, modulo)` in
   `tests/fake_amdsmi/fake_values.inc` (GPU g reads base + step * g, wrapped at modulo; 0 = no wrap).
-  Use it inside an `EXPECT_` or `ASSERT_` of the new test; a comment does not count.
+  Compare the field's value with what that reading predicts. The gates run the new test again
+  with the readings it names changed in the fake, and the test must then fail; a comment, or a
+  check that holds for any value, does not count.
 - If the fake already returns a reading for that API, use it. Add a new `FAKE_VALUE` row only when
   the API's reading is not served yet; its readings must differ from every other row's on each of
   8 GPUs and from each other (keep base < modulo), and exactly one fake member uses it.

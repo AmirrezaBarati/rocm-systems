@@ -34,7 +34,8 @@ TRIPWIRE = frozenset(
     kill waitpid _exit mmap mprotect syscall ifstream ofstream fstream basic_ofstream basic_ifstream
     basic_fstream basic_filebuf filebuf wfilebuf wifstream wofstream wfstream tmpfile tmpnam mkstemp
     mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
-    load_config_locked parse_rules env_u32 env_int g_log system_clock gettimeofday clock_gettime
+    load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
+    clock_gettime
     localtime gmtime getpid getppid getuid geteuid gethostname uname""".split()
 )
 CXX_KEYWORDS = frozenset(
@@ -131,6 +132,7 @@ DANGEROUS_BASE_FUNCTIONS = {
         "env_u32",
         "env_int",
         "load_config_locked",
+        "parse_shifted",
         "write_log_locked",
         "armed",
     },
@@ -443,6 +445,12 @@ def g1b_content(ctx: Ctx) -> Result:
         if rel == c.BINDING:
             r.errors += [f"{rel}: {e}" for e in binding_rule(base, head, added)]
             continue
+        # Before the early exit: a change that only removes lines counts too.
+        if rel in (c.FETCHER, c.FAKE) and guarded_tokens(base) != guarded_tokens(head):
+            r.errors.append(
+                f"{rel}: bulk_fetch_smi_fields, rdc_bulk_fields and the code under "
+                "#ifdef ENABLE_ESMI_LIB must keep their code"
+            )
         if not new_lines:
             continue
         tokens = cxx.tokenize(head)
@@ -476,41 +484,17 @@ def g1b_content(ctx: Ctx) -> Result:
         if rel == c.UNIT_TEST:
             r.errors += [f"{rel}: {e}" for e in test_rule(base, tokens, new_lines)]
         elif rel == c.FETCHER:
-            r.errors += [f"{rel}: {e}" for e in fetcher_rule(base, tokens, new_lines)]
+            members = frozenset(fetcher_members(ctx.text("base", c.FETCHER_HEADER) or ""))
+            r.errors += [f"{rel}: {e}" for e in fetcher_rule(base, tokens, new_lines, members)]
     return r
 
 
-# Names in an assertion that are not a value the test read.
-_NOT_READ = {
-    "static_cast", "sizeof", "std", "numeric_limits", "max", "min", "lowest", "epsilon",
-    "int", "long", "short", "unsigned", "char", "bool", "float", "double", "size_t",
-    "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
-}  # fmt: skip
-
-
-def _names_a_read(args: str) -> bool:
-    """True if args name a variable: a lower-case name that is not a type, a constant, or a
-    member or qualified name (after ., -> or ::)."""
-    for m in re.finditer(r"(?<![\w.>:])([a-z_]\w*)", args):
-        if m.group(1) not in _NOT_READ and not CONSTANT_NAME.fullmatch(m.group(1)):
-            return True
-    return False
-
-
-def value_assertions(code: str) -> list[str]:
-    """The argument lists of the value assertions (EXPECT_EQ, ASSERT_NEAR, ...) in code, without
-    their streamed messages. One does not count if it has ||, && or ? in it, or compares only
-    constants (EXPECT_EQ(Gpu0::X, Gpu0::X))."""
-    out = []
-    for m in re.finditer(r"\b(?:EXPECT|ASSERT)_(?:EQ|NEAR|DOUBLE_EQ|FLOAT_EQ)\s*\(", code):
-        depth, i = 1, m.end()
-        while i < len(code) and depth:
-            depth += {"(": 1, ")": -1}.get(code[i], 0)
-            i += 1
-        args = code[m.end() : i - 1]
-        if not re.search(r"\|\||&&|\?", args) and _names_a_read(args):
-            out.append(args)
-    return out
+def named_readings(src: str) -> set[str]:
+    """The fake readings src names as Gpu0::NAME in code (not in comments or strings)."""
+    code = " ".join(
+        t.text for t in cxx.tokenize(src) if t.kind not in ("comment", "pp", "str", "chr")
+    )
+    return set(re.findall(r"\bGpu0\s*::\s*(\w+)", code))
 
 
 def esmi_lines(tokens: list[cxx.Token]) -> set[int]:
@@ -1053,7 +1037,52 @@ def _knob_list_ok(inner: list[cxx.Token]) -> bool:
     return True
 
 
-def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
+def fetcher_members(header: str) -> set[str]:
+    """The data members of RdcMetricFetcherImpl in its header (methods are not members here)."""
+    toks = [t for t in cxx.tokenize(header) if t.kind not in ("comment", "pp")]
+    out: set[str] = set()
+    for i in range(len(toks) - 1):
+        if toks[i].text == "class" and toks[i + 1].text == "RdcMetricFetcherImpl":
+            j = next((j for j in range(i, len(toks)) if toks[j].text in ("{", ";")), len(toks))
+            if j == len(toks) or toks[j].text == ";":
+                continue
+            depth, stmt = 0, []
+            for t in toks[j:]:
+                depth += {"{": 1, "}": -1}.get(t.text, 0)
+                if depth == 0:
+                    break
+                if depth == 1 and t.text == ";":
+                    words = [x.text for x in stmt]
+                    while (
+                        len(words) >= 2
+                        and words[1] == ":"
+                        and words[0] in ("public", "private", "protected")
+                    ):
+                        words = words[2:]
+                    ids = [w for w in words if re.fullmatch(r"[A-Za-z_]\w*", w)]
+                    if ids and "(" not in words and words[0] not in ("using", "friend"):
+                        at = next((n for n, w in enumerate(words) if w in ("=", "{")), len(words))
+                        name = next((w for w in reversed(words[:at]) if w in ids), None)
+                        if name:
+                            out.add(name)
+                    stmt = []
+                elif depth >= 1 and not (depth == 1 and t.text == "{"):
+                    stmt.append(t)
+    return out
+
+
+def guarded_tokens(src: str) -> list[str]:
+    """The tokens of the code the gates keep as it is: the ENABLE_ESMI_LIB regions, the body of
+    bulk_fetch_smi_fields and rdc_bulk_fields (comments do not count)."""
+    toks = cxx.tokenize(src)
+    lines = esmi_lines(toks) | _braced_lines(toks, "rdc_bulk_fields")
+    for it in _all_items(toks):
+        if it.kind == "function" and it.name.endswith("bulk_fetch_smi_fields") and it.body:
+            lines |= set(range(toks[it.body[0]].line, toks[it.body[1]].line + 1))
+    return [t.text for t in toks if t.kind != "comment" and t.line in lines]
+
+
+def fetcher_rule(base: str, tokens, lines: set[int], members: frozenset = frozenset()) -> list[str]:
     errs: list[str] = []
     btoks = cxx.tokenize(base)
     base_items = {(it.kind, it.name) for it in _all_items(btoks)}
@@ -1102,6 +1131,12 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
         if why:
             errs.append(f"{tokens[k].line}: {why}")
     errs += state_errors(tokens, ks)
+    errs += [
+        f"{tokens[k].line}: new code may not use the fetcher's member {tokens[k].text} "
+        "(it keeps state between calls)"
+        for k in ks
+        if tokens[k].kind == "id" and tokens[k].text in members
+    ]
     bulk = _braced_lines(tokens, "rdc_bulk_fields")
     for it in _all_items(tokens):
         if it.kind == "function" and it.name.endswith("bulk_fetch_smi_fields") and it.body:
@@ -1146,47 +1181,14 @@ def state_errors(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
 
 
 def _static_local_error(tokens: list[cxx.Token], k: int) -> str:
-    """'' for a static local that can never change: constexpr, or const holding only literals and
-    constants, with no reference and no pointer that is itself non-const."""
+    """'' for a static local the compiler proves constant: static constexpr."""
     prev, nxt = _sig_neighbors(tokens, k)
-    quals = {x.text for x in (prev, nxt) if x is not None}
-    if "constexpr" in quals:
+    if "constexpr" in {x.text for x in (prev, nxt) if x is not None}:
         return ""
-    if "const" not in quals:
-        return "no static locals (use static const or constexpr)"
-    decl: list[cxx.Token] = []
-    depth = 0
-    for x in tokens[k + 1 :]:
-        if x.kind in ("comment", "pp"):
-            continue
-        if x.text in ("(", "[", "{"):
-            depth += 1
-        elif x.text in (")", "]", "}"):
-            depth -= 1
-        if depth < 0 or (depth == 0 and x.text == ";"):
-            break
-        decl.append(x)
-    at = next((i for i, x in enumerate(decl) if x.text in ("=", "{")), len(decl))
-    head, init = decl[:at], decl[at:]
-    angle = 0
-    for i, x in enumerate(head):
-        angle += {"<": 1, ">": -1}.get(x.text, 0)
-        if angle == 0 and x.text in ("&", "&&"):
-            return "no static const references (they can reach state that changes)"
-        if angle == 0 and x.text == "*" and (i + 1 == len(head) or head[i + 1].text != "const"):
-            return "a static const pointer must itself be const (* const), or use constexpr"
-    # Literals, operators and constants (kName, ALL_CAPS) only: no call, no runtime name.
-    if any(x.text == "(" for x in decl) or any(
-        x.kind == "id" and not CONSTANT_NAME.fullmatch(x.text) for x in init
-    ):
-        return (
-            "a static const may hold only literals and constants (kName, ALL_CAPS); "
-            "use constexpr to compute it"
-        )
-    return ""
-
-
-CONSTANT_NAME = re.compile(r"k[A-Z]\w*|[A-Z][A-Z0-9_]*|true|false|nullptr")
+    return (
+        "no static locals except static constexpr (the compiler then refuses a value known "
+        "only at run time)"
+    )
 
 
 def binding_rule(base: str, head: str, added) -> list[str]:
@@ -1697,20 +1699,17 @@ def g6_fake(ctx: Ctx) -> Result:
     test_added, _ = diff_lines(
         ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
     )
-    test_new = "\n".join(t for _, t in test_added)
-    asserted = " ".join(value_assertions(cxx.strip_comments(test_new)))
+    named = named_readings("\n".join(t for _, t in test_added))
     for name in sorted(set(head_rows) - set(base_rows)):
         uses = len(re.findall(rf"\bk{name}\b", cxx.strip_comments(head)))
         if uses != 1:
             r.errors.append(
                 f"k{name}: a new reading is used by exactly one fake member ({uses} uses)"
             )
-        if not re.search(rf"\bGpu0\s*::\s*{name}\b", asserted):  # strip_comments spaces tokens
+        if name not in named:
             r.errors.append(
-                f"{name}: a new reading must be asserted by a new test "
-                f"(Gpu0::{name} as an argument of EXPECT_EQ, ASSERT_EQ, EXPECT_NEAR or a "
-                "_DOUBLE_EQ or _FLOAT_EQ form that compares it with the value read, with no "
-                "logical or conditional operator in it)"
+                f"{name}: a new reading must be checked by a new test (Gpu0::{name} in its "
+                "code; G10 then changes the reading and the test must fail)"
             )
     shared = {
         n for n in head_rows if sum(1 for b in members.values() if re.search(rf"\bk{n}\b", b)) >= 2
@@ -2000,7 +1999,20 @@ def g10_tests(ctx: Ctx) -> Result:
         r.notes.append("G10 skipped (no runner)")
         return r
     tests = sorted(new_test_bodies(ctx))
-    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None)
+    amd = [
+        d
+        for d in ctx.decisions()
+        if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") != "profiler"
+    ]
+    test_added, _ = diff_lines(
+        ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
+    )
+    rows = set(fake_rows(ctx.text("head", c.FAKE_VALUES) or ""))
+    named = sorted(named_readings("\n".join(t for _, t in test_added)) & rows)
+    # The target's fake must know the knob; the agent cannot add it (fake_rule, TRIPWIRE).
+    can_shift = "DMESYNC_FAKE_SHIFT" in (ctx.text("base", c.FAKE) or "")
+    shift = named if (amd and tests and named and can_shift) else None
+    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None, shift=shift)
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
         return r
@@ -2021,11 +2033,6 @@ def g10_tests(ctx: Ctx) -> Result:
     if not distinct["ok"]:
         r.errors.append("fake readings collide: " + c.sanitize(distinct["log"], 300))
         return r
-    amd = [
-        d
-        for d in ctx.decisions()
-        if d.get("decision") == "implement" and (d.get("source") or {}).get("kind") != "profiler"
-    ]
     if not amd:
         if not tests:
             r.notes.append("no new test: no amd-smi field was implemented")
@@ -2064,6 +2071,41 @@ def g10_tests(ctx: Ctx) -> Result:
             )
         elif t not in failed:
             r.errors.append(f"{t} did not run against the unchanged fetcher")
+    if r.errors:
+        return r
+    if not named:
+        # A reading that grows with time (the energy counter) has no Gpu0 constant to compare.
+        r.notes.append(
+            "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
+            "test the value: listed under Needs validation"
+        )
+        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        return r
+    if not can_shift:
+        r.notes.append(
+            "the target's fake cannot change its readings (no DMESYNC_FAKE_SHIFT): whether the "
+            "new tests check the value is listed under Needs validation"
+        )
+        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        return r
+    shifted = run.get("shifted") or {}
+    if shifted.get("timed_out") or "log" not in shifted:
+        r.notes.append(
+            "the test run with changed readings did not finish: listed under Needs validation"
+        )
+        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        return r
+    passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
+    failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
+    for t in tests:
+        if t in passed:
+            r.errors.append(
+                f"{t} still passes when the fake's {', '.join(named)} readings change, so it "
+                "does not check the value (compare the value with what the reading predicts; "
+                "the fake member must report it through V(k<NAME>, ...))"
+            )
+        elif t not in failed:
+            r.errors.append(f"{t} did not run with the changed readings")
     return r
 
 
@@ -2234,10 +2276,12 @@ def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
 
     def warms_up(key: tuple) -> bool:
         # The first read of an asynchronous field starts its read: a new field that starts the same
-        # read earlier changes pass 0 only.
+        # read earlier changes pass 0 only. That first read is the same in both base runs; a read
+        # that grows with time is not, and is compared as one.
         how, name, entity = key
         later = rows["base1"].get(("P1" + how[2:], name, entity)) if how.startswith("P0") else None
-        return later is not None and later != rows["base1"][key]
+        first = rows["base1"][key]
+        return later is not None and later != first and rows["base2"].get(key) == first
 
     changed = [
         key
