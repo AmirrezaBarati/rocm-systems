@@ -69,7 +69,9 @@ def test_the_agent_job_runs_in_a_container_with_a_time_limit():
     agent = JOBS["agent"]
     assert "container" in agent and agent["timeout-minutes"] <= 170
     assert agent["concurrency"]["cancel-in-progress"] is False
-    assert "options" not in str(agent["container"])
+    container = agent["container"]
+    assert "@sha256:" in container["image"]
+    assert container["options"] == "--memory=32g --pids-limit=8192"
 
 
 def test_no_auto_merge_or_review_anywhere():

@@ -415,9 +415,7 @@ def run(
     probe_token = secrets.token_hex(32)
     write_token(layout, probe_token)
     try:
-        problems = sandbox.self_test(
-            proxy_pid, layout.token, layout.proxy, layout.run, token=probe_token
-        )
+        problems = sandbox.self_test(proxy_pid, layout.token, layout.proxy, layout.run)
     finally:
         write_token(layout, "")
     if problems:

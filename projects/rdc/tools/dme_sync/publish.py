@@ -257,7 +257,7 @@ def pr_body(
         + ("" if summary.get("cost_known") else " (not reported)")
         + ".",
         "",
-        "Before this PR the workflow ran gates G1-G10 on the change (see the README of "
+        "Before this PR the workflow ran gates G1-G11 on the change (see the README of "
         "projects/rdc/tools); the publish step ran the file checks again on the patch.",
     ]
     profiler = [
@@ -286,10 +286,17 @@ def pr_body(
             "runs them.",
         ]
     if publish_from:
+        ran_on = str(summary.get("base_sha") or "")[:12]
+        now_on = str(plan_data.get("base_sha") or "")[:12]
         lines += [
             "",
             f"Published from run {c.sanitize(publish_from, 20)} after a human read its patch; the "
-            "compile and test checks ran in that run.",
+            f"compile and test checks ran in that run, on base {c.sanitize(ran_on, 12) or '-'}."
+            + (
+                f" This PR applies it to {c.sanitize(now_on, 12)}; RDC CI tests that."
+                if now_on and now_on != ran_on
+                else ""
+            ),
         ]
     if any("knob check" in n for n in summary.get("notes") or []):
         lines += [

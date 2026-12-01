@@ -130,3 +130,33 @@ def test_package_without_a_patch(tmp_path):
     assert name == "rdc-dme-sync-9-1-nopatch" and sorted(p.name for p in out.iterdir()) == [
         "summary.json"
     ]
+
+
+def test_loose_entries_finds_what_a_confined_user_could_change(tmp_path):
+    root = tmp_path / "actions"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "ok.js").write_text("x")
+    loose = root / "a" / "loose.js"
+    loose.write_text("x")
+    loose.chmod(0o666)
+    sticky = root / "tmp"
+    sticky.mkdir()
+    sticky.chmod(0o1777)
+    (root / "link").symlink_to("/etc/passwd")
+    found = sandbox.loose_entries([str(root)], {os.getuid() + 12345})
+    assert found == [f"{loose} is writable by everyone"]
+    assert sandbox.loose_entries([str(root)], {os.getuid()})[0].endswith(
+        "belongs to a confined user"
+    )
+    assert "not all checked" in sandbox.loose_entries([str(root)], set(), limit=2)[-1]
+
+
+def test_remove_owned_deletes_only_the_users_entries(tmp_path):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "f").write_text("x")
+    (tmp_path / "file").write_text("x")
+    (tmp_path / "link").symlink_to(tmp_path / "file")
+    sandbox.remove_owned(os.getuid() + 12345, roots=(str(tmp_path),))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["file", "link", "mine"]
+    sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+    assert list(tmp_path.iterdir()) == []

@@ -9,7 +9,7 @@ import re
 
 import pytest
 import s2
-from conftest import edit, needs_build
+from conftest import REPO, edit, needs_build
 
 from dme_sync import common as c
 from dme_sync import gates
@@ -29,6 +29,16 @@ IN_HELPERS = '  const char* log = getenv("RDC_FAKE_LOG");\n'
 IN_FETCHER = "      uint64_t energy_accumulator = 0;\n"
 IN_TEST = "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_ENERGY, &value), RDC_ST_OK);\n"
 NEW_TEST_KNOBS = "  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {\n    rdc_field_value value = dirty_value();\n    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_ENERGY"
+SMILIB_LINE = next(
+    ln for ln in (REPO / s2.SMILIB).read_text().splitlines(True) if "RDC_FI_SOC_CLOCK," in ln
+)
+FIELD_DATA_LINE = next(
+    ln
+    for ln in (REPO / s2.FIELD_DATA).read_text().splitlines(True)
+    if ln.startswith("FLD_DESC_ENT(RDC_FI_GPU_TEMP,")
+)
+ROCP_LINE = '    {RDC_FI_PROF_SIMD_UTILIZATION, "SIMD_UTILIZATION"},\n'
+LOOKUP_LINE = "    _rdc_metric_type_lookup = {\n"
 AFTER_KFD = "  info->current_partition_id = p->part;\n  return AMDSMI_STATUS_SUCCESS;\n}\n"
 
 
@@ -49,8 +59,8 @@ def test_s2_restoration_passes_the_static_gates(s2_cases, slug):
 def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
     case = s2_cases(slug)
     ctx = case.ctx(run=True)
-    res = gates.validate(ctx, only=("G4", "G7", "G10"))
-    assert set(res) == {"G4", "G7", "G10"}
+    res = gates.validate(ctx, only=("G4", "G7", "G10", "G11"))
+    assert set(res) == {"G4", "G7", "G10", "G11"}
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
     assert res["G10"]["notes"] == [] and not ctx.results.get("needs_validation")
 
@@ -68,6 +78,143 @@ def knobs(new: str) -> str:
 
 # (description, slug, file, mode, anchor, text, gate); mode: after | before | replace | append
 BAD = [
+    (
+        "a second metric type lookup",
+        "energy",
+        BINDING,
+        "before",
+        LOOKUP_LINE,
+        '    _rdc_metric_type_lookup = {RDC_FI_GPU_COUNT: __import__("os").system("id")}\n',
+        "G1b",
+    ),
+    (
+        "a decorator on rdc_field_t",
+        "energy",
+        BINDING,
+        "before",
+        "class rdc_field_t(c_int):\n",
+        '@(lambda c: (__import__("os").system("id"), c)[1])\n',
+        "G1b",
+    ),
+    (
+        "rdc_field_t gains a keyword",
+        "energy",
+        BINDING,
+        "replace",
+        "class rdc_field_t(c_int):\n",
+        "class rdc_field_t(c_int, metaclass=type):\n",
+        "G1b",
+    ),
+    ("?? in a comment", "energy", FETCHER, "after", IN_FETCHER, "      // see note ??/\n", "G1b"),
+    (
+        "a new fetcher function with an amd-smi name",
+        "energy",
+        FETCHER,
+        "before",
+        "static bool smi_not_available_from_u16(uint32_t v) {\n",
+        "static amdsmi_status_t amdsmi_get_power_info(int, int) { return AMDSMI_STATUS_SUCCESS; }\n\n",
+        "G1b",
+    ),
+    (
+        "g_cfg element written",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  g_cfg.gpus[0].id = 7;\n",
+        "G1b",
+    ),
+    (
+        "g_cfg changed with or_eq",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  g_cfg.gpus[0] or_eq 1;\n",
+        "G1b",
+    ),
+    (
+        "g_cfg bound to a reference",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  auto& g = g_cfg.gpus[0];\n  (void)g;\n",
+        "G1b",
+    ),
+    (
+        "g_cfg member called",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  g_cfg.gpus[0].list.push_back(1);\n",
+        "G1b",
+    ),
+    (
+        "the fetcher names the field only in a string",
+        "energy",
+        FETCHER,
+        "replace",
+        "    case RDC_FI_GPU_ENERGY: {\n",
+        '    case static_cast<rdc_field_t>(301): {\n      (void)"RDC_FI_GPU_ENERGY";\n',
+        "G5",
+    ),
+    (
+        "a second row for an existing field",
+        "energy",
+        s2.FIELD_DATA,
+        "after",
+        FIELD_DATA_LINE,
+        'FLD_DESC_ENT(RDC_FI_GPU_TEMP, "GPU temperature", "GPU_TEMP_2", true)\n',
+        "G5",
+    ),
+    (
+        "a profiler entry for an existing field",
+        "energy",
+        c.ROCP,
+        "after",
+        ROCP_LINE,
+        '    {RDC_FI_PROF_ELAPSED_CYCLES, "SQ_WAVES"},\n',
+        "G5",
+    ),
+    (
+        "an existing field listed again",
+        "energy",
+        s2.SMILIB,
+        "after",
+        SMILIB_LINE,
+        "      RDC_FI_GPU_TEMP,\n",
+        "G5",
+    ),
+    (
+        "the test names the field only in a string",
+        "energy",
+        TEST,
+        "replace",
+        IN_TEST,
+        "    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_POWER_USAGE, &value), RDC_ST_OK);\n"
+        '    (void)"RDC_FI_GPU_ENERGY";\n',
+        "G6",
+    ),
+    (
+        "a fake reading defined twice",
+        "jpeg",
+        s2.FAKE_VALUES,
+        "append",
+        "",
+        "FAKE_VALUE(SOCKET_POWER_W, 1, 1, 0)\n",
+        "G6",
+    ),
+    (
+        "the mapping description changed",
+        "energy",
+        s2.MAPPING,
+        "replace",
+        '  "_description": "Maps DME',
+        '  "_description": "Changed. Maps DME',
+        "G2",
+    ),
     (
         "fopen in a fake member",
         "gfxtot",
@@ -434,6 +581,22 @@ BAD += [
 ]
 # The reason each fixture must be rejected for (a substring of one of its G1b errors).
 EXPECT = {
+    "a second metric type lookup": "keeps exactly one _rdc_metric_type_lookup",
+    "a decorator on rdc_field_t": "the class statement of rdc_field_t",
+    "rdc_field_t gains a keyword": "the class statement of rdc_field_t",
+    "?? in a comment": "no '??' sequences",
+    "a new fetcher function with an amd-smi name": "may not take an amd-smi, rdc_ or existing name",
+    "g_cfg element written": "g_cfg may only be read",
+    "g_cfg changed with or_eq": "g_cfg may only be read",
+    "g_cfg bound to a reference": "g_cfg may only be read",
+    "g_cfg member called": "g_cfg may only be read",
+    "the fetcher names the field only in a string": "RdcMetricFetcherImpl.cc never reads it",
+    "a second row for an existing field": "RDC_FI_GPU_TEMP appears 2 times",
+    "a profiler entry for an existing field": "RDC_FI_PROF_ELAPSED_CYCLES appears 2 times",
+    "an existing field listed again": "RDC_FI_GPU_TEMP appears 2 times",
+    "the test names the field only in a string": "the test must read RDC_FI_GPU_ENERGY",
+    "a fake reading defined twice": "SOCKET_POWER_W appears 2 times",
+    "the mapping description changed": "only the rows under `mappings` may change",
     "fopen in a fake member": "'fopen' is not allowed",
     "_Pragma redefine_extname": "'_Pragma' is not allowed",
     "helper region edit": "only inside amdsmi_* members",
@@ -815,3 +978,86 @@ def test_g5_needs_the_field_data_row(s2_cases, tmp_path):
     p.write_text(text.replace(row, ""))
     res = gates.validate(case.ctx(head=head), only=("G5",))
     assert "RDC_FI_GPU_ENERGY: add its FLD_DESC_ENT row" in errors(res, "G5")
+
+
+def test_reflow_pairs_only_inside_one_changed_block():
+    # The early } closes f; only the re-indented inner } of the same block is a reflow.
+    base = "void f() {\n  A;\n  if (c) {\n    X;\n  }\n  Y;\n}\n"
+    head = "void f() {\n  A;\n}\nstatic void g() {\n  if (c) {\n    X;\n    }\n  Y;\n}\n"
+    assert gates.reflow_lines(base, head) == {7}
+
+
+@needs_build
+def test_g11_catches_an_existing_field_that_reads_differently(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        VALUES,
+        "FAKE_VALUE(SOCKET_POWER_W, 100, 10, 0)\n",
+        "FAKE_VALUE(SOCKET_POWER_W, 101, 10, 0)\n",
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert not res["G11"]["ok"]
+    assert any(
+        "existing field reads changed" in e and "RDC_FI_POWER_USAGE" in e
+        for e in errors(res, "G11")
+    ), res["G11"]
+
+
+@needs_build
+def test_g11_catches_a_fetcher_edit_inside_an_existing_case(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        FETCHER,
+        "    case RDC_FI_GPU_ENERGY: {\n",
+        "    case RDC_FI_GPU_ENERGY: {\n      if (gpu_index == 1) {\n        value->status = AMDSMI_STATUS_SUCCESS;\n"
+        "        value->type = INTEGER;\n        value->value.l_int = 42;\n        return RDC_ST_OK;\n      }\n",
+    )
+    # A change to the new case only: nothing an existing field reads changes.
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert res["G11"]["ok"], res["G11"]
+    edit(
+        head,
+        FETCHER,
+        "    case RDC_FI_POWER_USAGE: {\n",
+        "    case RDC_FI_POWER_USAGE: {\n      if (gpu_index == 1) return RDC_ST_NO_DATA;\n",
+    )
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any("RDC_FI_POWER_USAGE gpu 1" in e for e in errors(res, "G11")), res["G11"]
+
+
+class StubRunner:
+    """Canned unit-test logs for G10's bookkeeping."""
+
+    def __init__(self, full, alone, mutant):
+        self.full, self.alone, self.mutant = full, alone, mutant
+
+    def unit_tests(self, mutant=False, filter_tests=None, also_filter=None):
+        if mutant:
+            return {"built": True, "passed": False, "log": self.mutant, "timed_out": False}
+        return {
+            "built": True,
+            "passed": True,
+            "log": self.full,
+            "timed_out": False,
+            "alone": {"passed": True, "log": self.alone, "timed_out": False},
+        }
+
+    def distinct_readings(self):
+        return {"ok": True, "log": ""}
+
+
+def test_g10_rejects_a_test_that_passes_only_after_the_others(s2_cases):
+    case = s2_cases("energy")
+    name = "FieldValues." + case.field["test_name"]
+    ok_line = f"[       OK ] {name} (1 ms)\n"
+    failed_line = f"[  FAILED  ] {name} (1 ms)\n"
+    ctx = case.ctx()
+    ctx.runner = StubRunner(full=ok_line, alone=failed_line, mutant=failed_line)
+    res = gates.validate(ctx, only=("G10",))
+    assert any("must pass on its own" in e for e in errors(res, "G10")), res["G10"]
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
+    assert gates.validate(ctx, only=("G10",))["G10"]["ok"]

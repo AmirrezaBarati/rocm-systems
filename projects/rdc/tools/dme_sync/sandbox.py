@@ -194,6 +194,60 @@ def reap() -> None:
             return
 
 
+TMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
+
+
+def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
+    """Deletes what uid left in the shared temporary directories, so no step sees the files of
+    the one before (the caller made sure no process of uid is left)."""
+    for root in roots:
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+                if st.st_uid != uid:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    shutil.rmtree(e.path)
+                else:
+                    os.unlink(e.path)
+            except OSError:
+                pass
+
+
+def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> list[str]:
+    """Entries under roots that a confined user could change: owned by one of uids, or writable
+    by everyone (a sticky directory excepted). Symlinks are not followed."""
+    problems: list[str] = []
+    seen = 0
+    for root in roots:
+        paths = [root]
+        for dirpath, dirnames, filenames in os.walk(root):
+            paths += [os.path.join(dirpath, n) for n in dirnames + filenames]
+            if len(paths) + seen > limit:
+                return problems + [f"more than {limit} entries under {root}; not all checked"]
+        seen += len(paths)
+        for path in paths:
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if st.st_uid in uids:
+                problems.append(f"{path} belongs to a confined user")
+            elif st.st_mode & stat.S_IWOTH and not (
+                stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
+            ):
+                problems.append(f"{path} is writable by everyone")
+            if len(problems) >= 5:
+                return problems
+    return problems
+
+
 def kill_user(uid: int, wait: float = 5.0) -> None:
     """Kills every process of uid and fails closed if any is left after wait seconds."""
     deadline = time.monotonic() + wait
@@ -205,6 +259,7 @@ def kill_user(uid: int, wait: float = 5.0) -> None:
                 pass
         reap()
         if not _alive(_procs_of(uid)):
+            remove_owned(uid)
             return
         if time.monotonic() > deadline:
             raise c.StepError(f"processes of uid {uid} survive SIGKILL")
@@ -339,9 +394,7 @@ print(json.dumps(out))
 """
 
 
-def self_test(
-    proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path, token: str
-) -> list[str]:
+def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) -> list[str]:
     """Problems found (empty = the confinement holds)."""
     problems = []
     # Positive control: the pid is the proxy daemon and its environ exists (the daemon is not
@@ -362,6 +415,30 @@ def self_test(
         if os.environ.get(k)
     ]
     trusted += [str(run_dir), str(run_dir / "base"), str(run_dir / "tools"), str(run_dir / "dme")]
+    # Where later root steps read code or commands from: the command files' directory, the
+    # actions, the tool cache and the externals, the job's home and the workspace.
+    roots = [
+        os.path.dirname(os.environ[k])
+        for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
+        if os.environ.get(k)
+    ]
+    roots += [
+        p
+        for p in (
+            "/__w/_actions",
+            "/__t",
+            "/__e",
+            "/github/home",
+            "/github/workflow",
+            os.environ.get("RUNNER_TOOL_CACHE", ""),
+            os.environ.get("GITHUB_ACTION_PATH", ""),
+            os.environ.get("GITHUB_WORKSPACE", ""),
+        )
+        if p and os.path.isdir(p)
+    ]
+    roots = sorted(set(roots))
+    trusted += roots
+    problems += loose_entries(roots, set(USERS.values()))
     for name, uid in USERS.items():
         rc, out, _ = run_as(
             uid,
@@ -396,14 +473,6 @@ def self_test(
             problems.append(f"{name} can write {Path(str(path)).name}")
         if res.get("own_environ") != "readable":
             problems.append(f"{name} cannot read its own environ (positive control failed)")
-    for entry in os.listdir("/proc"):
-        if entry.isdigit():
-            try:
-                with open(f"/proc/{entry}/cmdline", "rb") as f:
-                    if token and token.encode() in f.read():
-                        problems.append("a process command line holds the round token")
-            except OSError:
-                pass
     with open("/proc/self/status", encoding="utf-8") as f:
         status = f.read()
     if "\nSeccomp:\t2" not in status:

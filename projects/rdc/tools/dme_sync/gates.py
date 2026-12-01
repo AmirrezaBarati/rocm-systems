@@ -1,6 +1,6 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
-"""The gates a change must pass before it may become a PR (G1-G10, see README.md).
+"""The gates a change must pass before it may become a PR (G1-G11, see README.md).
 
 Static gates read the base and the edited tree as data. Gates that compile or
 run code (G4 head TU, G7, G10, formatting) go through a Runner, which in the
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import copy
 import difflib
 import io
 import json
@@ -57,7 +58,7 @@ SAFE_TEST_CALLS = frozenset("with_fake dirty_value handle_of partition".split())
 SAFE_TEST_NAMES = SAFE_TEST_CALLS | frozenset(
     "Knobs Gpu0 kHzPerMHz RdcMetricFetcherImpl amd rdc".split()
 )
-ASSIGN_OPS = frozenset("= += -= *= /= %= &= |= ^= <<= >>= ++ --".split())
+ASSIGN_OPS = frozenset("= += -= *= /= %= &= |= ^= <<= >>= ++ -- and_eq or_eq xor_eq".split())
 FILE_KNOBS = ("RDC_FAKE_LOG", "RDC_FAKE_ARM")
 
 ENUM_ROW = re.compile(r"^\s*RDC_(FI|HEALTH)_[A-Z0-9_]+(\s*=\s*\d+)?,(\s*//[^\n]*)?$")
@@ -249,6 +250,21 @@ def collapse(line: str) -> str:
     return re.sub(r"\s+", "", line)
 
 
+def reflow_lines(base: str, head: str) -> set[int]:
+    """Head lines that only re-indent a removed line of the same changed block."""
+    a, b = base.split("\n"), head.split("\n")
+    out: set[int] = set()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag != "replace":
+            continue
+        pool = collections.Counter(collapse(a[i]) for i in range(i1, i2))
+        for j in range(j1, j2):
+            if pool[collapse(b[j])] > 0:
+                pool[collapse(b[j])] -= 1
+                out.add(j + 1)
+    return out
+
+
 def enum_entries(header: str) -> list[tuple[str, int | None]]:
     """(name, explicit value or None) of rdc_field_t's enumerators, in order."""
     lo, hi = enum_range(header)
@@ -402,13 +418,8 @@ def g1b_content(ctx: Ctx) -> Result:
         if rel in (c.MAPPING, c.CHANGELOG):
             continue
         base, head = ctx.text("base", rel) or "", ctx.text("head", rel) or ""
-        added, removed = diff_lines(base, head)
-        pool = collections.Counter(collapse(t) for _, t in removed)
-        reflow: set[int] = set()
-        for ln, t in added:
-            if pool[collapse(t)] > 0:
-                pool[collapse(t)] -= 1
-                reflow.add(ln)
+        added, _ = diff_lines(base, head)
+        reflow = reflow_lines(base, head)
         missing = first_dropped(base, head, python=rel == c.BINDING)
         if missing:
             r.errors.append(
@@ -553,6 +564,9 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
         elif t.kind == "chr":
             if not cxx.is_simple_char(t.text):
                 errs.append(f"{where}: only simple char literals")
+        elif t.kind == "comment":
+            if "??" in t.text:
+                errs.append(f"{where}: no '??' sequences")
         elif t.kind == "num":
             if "'" in t.text:
                 errs.append(f"{where}: no digit separators")
@@ -760,6 +774,11 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
         prev, _ = _sig_neighbors(tokens, k)
         if prev is not None and prev.text in ("&", "++", "--"):
             return False
+        if prev is not None and prev.text in ("=", ":", "{", "("):
+            # auto& g = g_cfg...; for (auto& g : g_cfg...): a reference or pointer to change it
+            back = [x for x in tokens[max(0, k - 12) : k] if x.kind != "comment"][-4:-1]
+            if any(x.text in ("&", "&&", "*") for x in back):
+                return False
         if len(seq) < 3 or seq[0].text != "." or seq[1].text not in G_CFG_READS:
             return False
         after = seq[2]
@@ -770,9 +789,26 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
         if after.text == ".":
             return len(seq) >= 5 and seq[3].text in ("size", "empty") and seq[4].text == "("
         if after.text == "[":
-            close = cxx.matching(tokens, tokens.index(after, k))
-            nxt = next((x for x in tokens[close + 1 : close + 3] if x.kind != "comment"), None)
-            return nxt is None or nxt.text not in ASSIGN_OPS
+            # Follow the whole access (g_cfg.gpus[0].id, ...[i]->x[j]); then no assignment.
+            j = cxx.matching(tokens, tokens.index(after, k)) + 1
+            last = ""
+            while j < len(tokens):
+                if tokens[j].kind == "comment":
+                    j += 1
+                elif tokens[j].text == "[":
+                    j = cxx.matching(tokens, j) + 1
+                elif (
+                    tokens[j].text in (".", "->")
+                    and j + 1 < len(tokens)
+                    and tokens[j + 1].kind == "id"
+                ):
+                    last = tokens[j + 1].text
+                    j += 2
+                else:
+                    break
+            if j < len(tokens) and tokens[j].text == "(":
+                return last in ("size", "empty", "c_str")  # no member call that could change it
+            return j >= len(tokens) or tokens[j].text not in ASSIGN_OPS
         return True
 
     def gcfg(k: int) -> bool:
@@ -936,6 +972,7 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
     errs: list[str] = []
     btoks = cxx.tokenize(base)
     base_items = {(it.kind, it.name) for it in _all_items(btoks)}
+    base_names = {name for _, name in base_items}
 
     def walk(level: list[cxx.Item], anonymous: bool, k: int) -> str | None:
         it = cxx.item_at(level, k)
@@ -950,6 +987,8 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
                 return None
             if (it.kind, it.name) in base_items:
                 return "an existing function's signature"
+            if it.name.startswith(("amdsmi_", "rdc_")) or it.name in base_names:
+                return "a new function may not take an amd-smi, rdc_ or existing name"
             words = set()
             for x in it.head:
                 if x.text == "(":
@@ -990,6 +1029,20 @@ def binding_rule(base: str, head: str, added) -> list[str]:
     )
     if bclass is None or hclass is None:
         return ["cannot find class rdc_field_t"]
+
+    def shell(n: ast.ClassDef) -> str:
+        m = copy.copy(n)
+        m.body = []
+        return ast.dump(m)
+
+    if shell(bclass) != shell(hclass):
+        errs.append(
+            "the class statement of rdc_field_t (bases, keywords, decorators) may not change"
+        )
+    blooks = [s for s in bclass.body if _is_lookup(s)]
+    hlooks = [s for s in hclass.body if _is_lookup(s)]
+    if len(blooks) > 1 or len(hlooks) != len(blooks):
+        errs.append("rdc_field_t keeps exactly one _rdc_metric_type_lookup; extend that one")
     # Everything outside rdc_field_t must be unchanged.
     bout = [ast.dump(n) for n in btree.body if n is not bclass]
     hout = [ast.dump(n) for n in htree.body if n is not hclass]
@@ -1093,6 +1146,13 @@ def g2_mapping(ctx: Ctx, dme_metrics: set[str] | None) -> Result:
         r.errors.append(
             "mapping must keep the file's style: one row per line, `, ` and `: ` separators"
         )
+    try:
+        bdata = json.loads(base)
+    except json.JSONDecodeError:
+        bdata = {}
+    rest = lambda d: {k: v for k, v in d.items() if k != "mappings"} if isinstance(d, dict) else d  # noqa: E731
+    if rest(data) != rest(bdata):
+        r.errors.append("only the rows under `mappings` may change")
     try:
         brows, hrows = mapping_rows(base), mapping_rows(head)
     except c.StepError as e:
@@ -1256,9 +1316,22 @@ def g5_fields(ctx: Ctx) -> Result:
     labels = collections.Counter(label for _, label in head_rows.values())
     head_enums = {n for n, _ in enum_entries(ctx.text("head", c.HEADER) or "")}
     base_enums = {n for n, _ in enum_entries(ctx.text("base", c.HEADER) or "")}
-    smilib = code_text(ctx, c.SMILIB)
-    fetcher = code_text(ctx, c.FETCHER)
+    # Identifiers only: a field named in a string or a comment is not read or served.
+    smilib = code_ids(ctx.text("head", c.SMILIB) or "")
+    fetcher = code_ids(ctx.text("head", c.FETCHER) or "")
     rocp_head = code_text(ctx, c.ROCP)
+    fresh = set(new_fields(ctx))
+    r.errors += key_errors(
+        "rdc_field.data",
+        field_data_keys(ctx.text("base", c.FIELD_DATA) or ""),
+        field_data_keys(ctx.text("head", c.FIELD_DATA) or ""),
+        fresh,
+    )
+    for what, keys in (("temp_field_map_k", rocp_keys), ("rdc_telemetry_fields_query", smilib_ids)):
+        rel = c.ROCP if keys is rocp_keys else c.SMILIB
+        bkeys, hkeys = keys(ctx.text("base", rel) or ""), keys(ctx.text("head", rel) or "")
+        if bkeys is not None and hkeys is not None:
+            r.errors += key_errors(what, bkeys, hkeys, fresh)
     rocp_base = cxx.strip_comments(ctx.text("base", c.ROCP) or "")
     by_field = {d.get("rdc_field"): d for d in ctx.decisions() if d.get("decision") == "implement"}
     for name in new_fields(ctx):
@@ -1280,11 +1353,11 @@ def g5_fields(ctx: Ctx) -> Result:
                     f"{name}: counter {in_rocp.group(1)} is not in the base map; such fields stay missing"
                 )
         else:
-            if not words_in(name, smilib):
+            if name not in smilib:
                 r.errors.append(
                     f"{name}: add it to rdc_telemetry_fields_query's list, or it is never served"
                 )
-            if not words_in(name, fetcher):
+            if name not in fetcher:
                 r.errors.append(f"{name}: RdcMetricFetcherImpl.cc never reads it")
             if in_rocp:
                 r.errors.append(f"{name}: an amd-smi field must not be in the profiler map")
@@ -1306,9 +1379,71 @@ def g5_fields(ctx: Ctx) -> Result:
                 r.errors.append(f"{d.get('dme')}: {target} is not a field with an FLD_DESC_ENT row")
             elif d.get("decision") == "map" and target not in base_enums:
                 r.errors.append(f"{d.get('dme')}: map must name an existing field")
-            elif not (words_in(target, smilib) or re.search(rf"\{{\s*{target}\s*,", rocp_head)):
+            elif not (
+                target in smilib or target in (rocp_keys(ctx.text("head", c.ROCP) or "") or [])
+            ):
                 r.errors.append(f"{d.get('dme')}: {target} is not served by any module")
     return r
+
+
+def code_ids(text: str) -> set[str]:
+    return {t.text for t in cxx.tokenize(text) if t.kind == "id"}
+
+
+def field_data_keys(text: str) -> list[str]:
+    toks = [t for t in cxx.tokenize(text) if t.kind not in ("comment", "pp")]
+    return [
+        toks[i + 2].text
+        for i in range(len(toks) - 2)
+        if toks[i].text == "FLD_DESC_ENT" and toks[i + 1].text == "(" and toks[i + 2].kind == "id"
+    ]
+
+
+def rocp_keys(text: str) -> list[str] | None:
+    tokens = cxx.tokenize(text)
+    it = next((x for x in _all_items(tokens) if x.name == "temp_field_map_k" and x.body), None)
+    if it is None:
+        return None
+    region = [t for t in tokens[it.body[0] : it.body[1] + 1] if t.kind != "comment"]
+    return [
+        region[i + 1].text
+        for i in range(len(region) - 1)
+        if region[i].text == "{" and region[i + 1].kind == "id"
+    ]
+
+
+def smilib_ids(text: str) -> list[str] | None:
+    tokens = cxx.tokenize(text)
+    fn = next(
+        (
+            it
+            for it in _all_items(tokens)
+            if it.kind == "function" and it.name == "rdc_telemetry_fields_query"
+        ),
+        None,
+    )
+    if fn is None or not fn.body:
+        return None
+    for k in range(fn.body[0], fn.body[1]):
+        if tokens[k].kind == "id" and tokens[k].text == "fields" and tokens[k + 1].text == "{":
+            return [t.text for t in tokens[k + 2 : cxx.matching(tokens, k + 1)] if t.kind == "id"]
+    return None
+
+
+def key_errors(
+    what: str, base_keys: list[str], head_keys: list[str], fresh: set[str] | None
+) -> list[str]:
+    """No key more often than in the base, and (when fresh is given) extra keys are new fields."""
+    errs = []
+    bcount, hcount = collections.Counter(base_keys), collections.Counter(head_keys)
+    for key, n in sorted(hcount.items()):
+        if n > 1 and n > bcount[key]:
+            errs.append(f"{what}: {key} appears {n} times")
+    if fresh is not None:
+        for key in sorted(hcount - bcount):
+            if key not in fresh:
+                errs.append(f"{what}: {key} is an existing field; only new fields get entries")
+    return errs
 
 
 # ---------------------------------------------------------------------------
@@ -1357,6 +1492,13 @@ def g6_fake(ctx: Ctx) -> Result:
                 r.errors.append(f"line {t.line}: {t.text}'s first argument must be __func__")
     base_rows = fake_rows(ctx.text("base", c.FAKE_VALUES) or "")
     head_rows = fake_rows(ctx.text("head", c.FAKE_VALUES) or "")
+    names = lambda t: re.findall(r"^\s*FAKE_VALUE\(\s*(\w+)\s*,", t, re.MULTILINE)  # noqa: E731
+    r.errors += key_errors(
+        "fake_values.inc",
+        names(ctx.text("base", c.FAKE_VALUES) or ""),
+        names(ctx.text("head", c.FAKE_VALUES) or ""),
+        None,
+    )
     test_added, _ = diff_lines(
         ctx.text("base", c.UNIT_TEST) or "", ctx.text("head", c.UNIT_TEST) or ""
     )
@@ -1384,6 +1526,11 @@ def g6_fake(ctx: Ctx) -> Result:
                 f"{d.get('rdc_field')}: its test {c.sanitize(tname, 60)} is not a new TEST"
             )
             continue
+        field_name = d.get("rdc_field")
+        if isinstance(field_name, str) and f" {field_name} " not in f" {body} ":
+            r.errors.append(
+                f"{tname}: the test must read {field_name} (in code, not only in a string)"
+            )
         api = (d.get("source") or {}).get("api_or_counter") or ""
         for n in sorted(set(re.findall(r"\bGpu0::(\w+)", body)) & shared):
             if not ('"RDC_FAKE_FAIL"' in body and re.search(rf'"{re.escape(api)}\b', body)):
@@ -1641,7 +1788,8 @@ def g10_tests(ctx: Ctx) -> Result:
     if ctx.runner is None:
         r.notes.append("G10 skipped (no runner)")
         return r
-    run = ctx.runner.unit_tests(mutant=False)
+    tests = sorted(new_test_bodies(ctx))
+    run = ctx.runner.unit_tests(mutant=False, also_filter=tests or None)
     if not run["built"]:
         r.errors.append("the field-value tests do not build: " + first_errors(run["log"]))
         return r
@@ -1662,7 +1810,6 @@ def g10_tests(ctx: Ctx) -> Result:
     if not distinct["ok"]:
         r.errors.append("fake readings collide: " + c.sanitize(distinct["log"], 300))
         return r
-    tests = sorted(new_test_bodies(ctx))
     amd = [
         d
         for d in ctx.decisions()
@@ -1674,9 +1821,16 @@ def g10_tests(ctx: Ctx) -> Result:
         r.errors.append("an implemented amd-smi field needs a new TEST in test_field_values.cc")
         return r
     ran_ok = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", run["log"], re.MULTILINE))
+    alone = set(
+        re.findall(
+            r"^\[       OK \] (\w+\.\w+) \(", (run.get("alone") or {}).get("log", ""), re.MULTILINE
+        )
+    )
     for t in tests:
         if t not in ran_ok:
             r.errors.append(f"{t} did not run and pass (a new test may not be skipped or disabled)")
+        elif t not in alone:
+            r.errors.append(f"{t} passes only after the other tests ran; it must pass on its own")
     if r.errors:
         return r
     mutant = ctx.runner.unit_tests(mutant=True, filter_tests=tests)
@@ -1700,6 +1854,126 @@ def g10_tests(ctx: Ctx) -> Result:
     return r
 
 
+# ---------------------------------------------------------------------------
+# G11 existing fields
+# ---------------------------------------------------------------------------
+PROBE_TEST = r"""
+// Added by the DME sync gates (G11), never by the agent: reads every existing field.
+void dmesync_print(const char* how, uint32_t gpu, const char* name, int st, const rdc_field_value& v) {
+  const bool ok = st == RDC_ST_OK && v.status == 0;
+  char val[2 * RDC_MAX_STR_LENGTH + 3] = "-";
+  if (ok && v.type == INTEGER) {
+    snprintf(val, sizeof(val), "%lld", static_cast<long long>(v.value.l_int));
+  } else if (ok && v.type == DOUBLE) {
+    snprintf(val, sizeof(val), "%.17g", v.value.dbl);
+  } else if (ok) {
+    const size_t len = strnlen(v.value.str, RDC_MAX_STR_LENGTH);
+    snprintf(val, sizeof(val), "x");
+    for (size_t j = 0; j < len; ++j) {
+      snprintf(val + 1 + 2 * j, 3, "%02x", static_cast<unsigned>(static_cast<unsigned char>(v.value.str[j])));
+    }
+  }
+  printf("DMESYNC %s %u %s %d %d %d %s\n", how, gpu, name, st, v.status, ok ? static_cast<int>(v.type) : -1, val);
+}
+
+TEST(DmeSyncProbe, ExistingFields) {
+  static const rdc_field_t kFields[] = {@FIELDS@};
+  static const char* const kNames[] = {@NAMES@};
+  const char* delay = getenv("DMESYNC_DELAY_MS");
+  if (delay != nullptr) usleep(static_cast<useconds_t>(atoi(delay)) * 1000);
+  with_fake({}, [](RdcMetricFetcherImpl& fetcher) {
+    const size_t n = sizeof(kFields) / sizeof(kFields[0]);
+    std::vector<rdc_gpu_field_t> bulk;
+    // Two passes: the first starts the asynchronous reads (PCIe throughput, ...), the second
+    // prints what every field answers once they are done.
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass == 1) usleep(200 * 1000);
+      for (uint32_t gpu = 0; gpu < 5; ++gpu) {
+        for (size_t i = 0; i < n; ++i) {
+          rdc_field_value v;
+          memset(&v, 0, sizeof(v));
+          const rdc_status_t st = fetcher.fetch_smi_field(gpu, kFields[i], &v);
+          if (pass == 1) {
+            dmesync_print("ONE", gpu, kNames[i], st, v);
+            bulk.push_back({gpu, kFields[i]});
+          }
+        }
+      }
+    }
+    std::vector<rdc_gpu_field_value_t> out;
+    const rdc_status_t st = fetcher.bulk_fetch_smi_fields(bulk.data(), static_cast<uint32_t>(bulk.size()), out);
+    printf("DMESYNC BULKSTATUS 0 - %d 0 -1 %zu\n", static_cast<int>(st), out.size());
+    for (size_t j = 0; j < out.size(); ++j) {
+      const char* name = "?";
+      for (size_t i = 0; i < n; ++i) {
+        if (kFields[i] == out[j].field_value.field_id) name = kNames[i];
+      }
+      char how[32];
+      snprintf(how, sizeof(how), "BULK%zu", j);
+      dmesync_print(how, out[j].gpu_index, name, RDC_ST_OK, out[j].field_value);
+    }
+  });
+}
+"""
+PROBE_ROW = re.compile(r"^DMESYNC (\S+) (\S+) (\S+) (-?\d+) (-?\d+) (-?\d+) (\S+)$", re.MULTILINE)
+
+
+def probe_test(names: list[str]) -> str:
+    return PROBE_TEST.replace("@FIELDS@", ", ".join(names)).replace(
+        "@NAMES@", ", ".join(f'"{n}"' for n in names)
+    )
+
+
+def probe_rows(log: str) -> dict[tuple[str, str, str], tuple[str, str, str, str]]:
+    return {(m[1], m[3], m[2]): (m[4], m[5], m[6], m[7]) for m in PROBE_ROW.finditer(log)}
+
+
+def g11_existing(ctx: Ctx) -> Result:
+    """Every existing field reads the same on the fake GPUs with the change as without it."""
+    r = Result()
+    if ctx.runner is None:
+        r.notes.append("G11 skipped (no runner)")
+        return r
+    if not {c.FETCHER, c.FAKE, c.FAKE_VALUES} & set(ctx.changed()):
+        return r
+    names = [n for n, _ in enum_entries(ctx.text("base", c.HEADER) or "")]
+    res = ctx.runner.field_probe(probe_test(names))
+    if not res.get("built"):
+        if res.get("side") == "base":
+            r.notes.append("G11: the probe does not build on the base, so nothing was compared")
+            return r
+        r.errors.append(
+            "the existing-field probe does not build with the change: "
+            + first_errors(res.get("log", ""))
+        )
+        return r
+    rows = {k: probe_rows(res[k]["log"]) for k in ("base1", "head", "base2")}
+    if res["base1"]["rc"] != 0 or not rows["base1"]:
+        r.notes.append("G11: the probe did not run on the base, so nothing was compared")
+        return r
+    if res["head"]["rc"] != 0 or res["head"]["timed_out"] or not rows["head"]:
+        r.errors.append(
+            "the existing-field probe fails with the change: " + tail_failures(res["head"]["log"])
+        )
+        return r
+    diffs = []
+    for key, before in sorted(rows["base1"].items()):
+        after = rows["head"].get(key)
+        # A value that differs between the two base runs depends on time: compare its status only.
+        stable = rows["base2"].get(key) == before
+        if after is None or (after != before if stable else after[:3] != before[:3]):
+            how, name, gpu = key
+            diffs.append(
+                f"{name} gpu {gpu} ({how.lower()}): {' '.join(before)} -> {' '.join(after or ('missing',))}"
+            )
+    if diffs:
+        r.errors.append(
+            f"{len(diffs)} existing field reads changed (status, AMD SMI status, type, value): "
+            + c.sanitize("; ".join(diffs[:4]), 600)
+        )
+    return r
+
+
 def tail_failures(log: str, limit: int = 400) -> str:
     keep = [
         ln
@@ -1714,8 +1988,8 @@ def tail_failures(log: str, limit: int = 400) -> str:
 # ---------------------------------------------------------------------------
 # Gates that read files only; publish re-runs them on the patch. The others compile or run it.
 STATIC = ("G1", "G1b", "G2", "G5", "G6", "G8", "G9")
-EXECUTING = ("G4", "G7", "G10")
-ALL = ("G1", "G1b", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10")
+EXECUTING = ("G4", "G7", "G10", "G11")
+ALL = ("G1", "G1b", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11")
 
 
 def g3_or_missing(ctx: Ctx, report: dict | None) -> Result:
@@ -1746,6 +2020,7 @@ def validate(
         ("G4", lambda: g4_enum(ctx, base_values or {})),
         ("G7", lambda: g7_symbols(ctx)),
         ("G10", lambda: g10_tests(ctx)),
+        ("G11", lambda: g11_existing(ctx)),
     ]
     out = {}
     for name, fn in gates:

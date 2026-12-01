@@ -102,6 +102,11 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   `fake_amdsmi.cc`), the same TEST must also prove the API: run it again with
   `with_fake({{"RDC_FAKE_FAIL", "<the amdsmi_get_* API>"}}, ...)` and expect the read to fail.
 - A counter that grows with time: assert status OK and a plausible range, no exact value, no sleep.
+- Each new TEST must read your new field by name (`fetch_smi_field(0, RDC_FI_..., &value)`) and
+  must pass on its own; put a failure check in the same TEST, because a TEST that also passes
+  without your change is rejected.
+- Change nothing an existing field reads: a gate reads every existing field on the fake GPUs
+  before and after your change and rejects any difference.
 - Knobs are `{"KEY", "value"}` pairs of single string literals; never `RDC_FAKE_LOG` or
   `RDC_FAKE_ARM`.
 - In the fake, change only `amdsmi_*` functions after `extern "C" {`. A new API gets a function that
@@ -137,6 +142,7 @@ Your final message must be ONLY this JSON object (no prose, no code fence):
 "notes": "<anything a reviewer should know, one paragraph>"}
 
 Gates check your change after you finish (paths, content rules, mapping style, the sync check,
-enumerator values, every touchpoint, the fake, compile and symbols, CHANGELOG, this JSON, and the
-unit tests, also on the unchanged fetcher, where your new test must fail). If they reject it you get
+enumerator values, every touchpoint, the fake, compile and symbols, CHANGELOG, this JSON, the
+unit tests, also on the unchanged fetcher, where your new test must fail, and every existing field's
+reading). If they reject it you get
 their messages and another round (at most three rounds in all).

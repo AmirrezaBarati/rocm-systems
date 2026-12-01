@@ -257,6 +257,13 @@ def check_summary(summary: dict, plan_data: dict, agent_path: bool) -> None:
     drift = str(summary.get("drift16") or "")
     if not c.SHA16_RE.fullmatch(drift) or drift != c.drift16(handled):
         raise c.StepError("the summary's drift marker does not match its metrics")
+    sha16 = summary.get("patch_sha16")
+    if sha16 is not None and not (isinstance(sha16, str) and c.SHA16_RE.fullmatch(sha16)):
+        raise c.StepError("the summary's patch hash is malformed")
+    for d in summary.get("decisions") or []:
+        name = d.get("rdc_field") if isinstance(d, dict) else "?"
+        if name is not None and not (isinstance(name, str) and c.FIELD_RE.fullmatch(name)):
+            raise c.StepError("a decision names a malformed field")
 
 
 def cmd_publish(args) -> int:

@@ -222,7 +222,10 @@ jobs:
     needs: check
     if: needs.check.outputs.run_agent == 'true'
     runs-on: ${{ vars.RDC_DME_SYNC_RUNNER || 'lstt-ci-runner' }}
-    container: ${{ vars.RDC_DOCKER_IMAGE || 'rocm/dev-ubuntu-22.04:7.2@sha256:05af5f04a06b04676d4c7438997d0deadaeb7478961ad621376e199bf3aeb644' }}
+    container:
+      image: ${{ vars.RDC_DOCKER_IMAGE || 'rocm/dev-ubuntu-22.04:7.2@sha256:05af5f04a06b04676d4c7438997d0deadaeb7478961ad621376e199bf3aeb644' }}
+      # The agent and the gates share a self-hosted runner: cap the job's memory and processes.
+      options: --memory=32g --pids-limit=8192
     permissions: {}
     timeout-minutes: 170
     concurrency:

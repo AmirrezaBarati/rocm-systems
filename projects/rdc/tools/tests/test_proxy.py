@@ -73,6 +73,19 @@ class UpstreamHandler(BaseHTTPRequestHandler):
                 data = b"".join(b"event: x\ndata: %d\n\n" % i for i in range(50))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+            elif mode in ("stream_key", "ok_key"):
+                # The key split across two writes, so the proxy reads it in two chunks.
+                first, second = b"data: " + KEY[:5].encode(), KEY[5:].encode() + b"\n\n"
+                self.send_response(200)
+                kind = "text/event-stream" if mode == "stream_key" else "application/json"
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(first) + len(second)))
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                time.sleep(0.3)
+                self.wfile.write(second)
+                return
             else:
                 data = b'{"ok": true}'
                 self.send_response(200)
@@ -398,3 +411,39 @@ def test_start_refuses_an_unsafe_state_dir(tmp_path):
         timeout=30,
     )
     assert p.returncode == 1 and not (state / "pid").exists()
+
+
+@pytest.mark.parametrize("mode", ["stream_key", "ok_key"])
+def test_the_key_is_redacted_from_every_response_even_split_across_chunks(server, upstream, mode):
+    upstream.mode = mode
+    status, _, body = call(server)
+    assert status == 200
+    assert KEY.encode() not in body and b"[redacted]" in body
+    assert body.startswith(b"data: ") and body.endswith(b"\n\n")
+
+
+def raw_request(server, head: bytes, body: bytes) -> bytes:
+    import socket
+
+    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=20) as sock:
+        sock.sendall(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        return sock.recv(65536)
+
+
+def test_a_utf16_body_is_refused(server, upstream):
+    body = json.dumps({"model": MODEL.lower(), "messages": []}).encode("utf-16")
+    head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: round-token-1\r\n"
+    assert b" 400 " in raw_request(server, head, body)[:20]
+    assert upstream.seen == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [b"anthropic-beta: a\r\nanthropic-beta: b\r\n", b"x-stainless-os: a\r\n b\r\n"],
+    ids=["duplicate", "folded"],
+)
+def test_odd_forwarded_headers_are_refused(server, upstream, extra):
+    body = json.dumps({"model": MODEL.lower(), "messages": []}).encode()
+    head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: round-token-1\r\n" + extra
+    assert b" 400 " in raw_request(server, head, body)[:20]
+    assert upstream.seen == []

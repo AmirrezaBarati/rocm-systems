@@ -260,7 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny(413, "size")
         body = self.rfile.read(length)
         try:
-            model = json.loads(body, object_pairs_hook=_no_duplicates).get("model")
+            # Strict UTF-8 first: json.loads would also take UTF-16 or UTF-32 bytes.
+            model = json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicates).get("model")
         except (ValueError, AttributeError):
             return self._deny(400, "body")
         if (
@@ -285,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in self.headers.items():
             low = name.lower()
             if low in FORWARDED or low.startswith("x-stainless-"):
+                if "\r" in value or "\n" in value or low in {h.lower() for h in headers}:
+                    return self._reply(400, "bad header")
                 headers[name] = value
         headers[KEY_HEADER] = self.server.key
         headers["Content-Length"] = str(len(body))
@@ -319,20 +322,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             sent = 0
+            key = self.server.key.encode()
+            # The key is redacted in every response; the last len(key) - 1 bytes wait for the
+            # next chunk, so a key split across two chunks is redacted too.
+            keep = len(key) - 1
+            carry = b""
             try:
                 while sent < MAX_RESPONSE:
                     chunk = resp.read1(65536)
                     if not chunk:
                         break
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                    self.wfile.flush()
                     sent += len(chunk)
+                    buf = (carry + chunk).replace(key, b"[redacted]")
+                    cut = max(0, len(buf) - keep)
+                    out, carry = buf[:cut], buf[cut:]
+                    if out:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(out), out))
+                        self.wfile.flush()
                 if sent >= MAX_RESPONSE:
                     self.server.count("denied", "response")
                     with self.server.lock:
                         self.server.stats["cap_hits"] += 1
                     self.close_connection = True
                 else:
+                    if carry:
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(carry), carry))
                     self.wfile.write(b"0\r\n\r\n")
             except (OSError, http.client.HTTPException):
                 self.close_connection = True
@@ -359,10 +373,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def _harden() -> None:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    try:
-        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0
-    except (OSError, AttributeError):
-        pass
+    if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE = 0
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
 
 
 def _write_new(path: Path, text: str) -> None:

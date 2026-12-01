@@ -26,6 +26,7 @@ COPY = ("projects/rdc", "projects/amdsmi/include")
 IGNORE = shutil.ignore_patterns(".git", "build", "build-*", "_build", "__pycache__", "*.o", "*.so")
 GTEST_LIBS = ["-lgtest_main", "-lgtest", "-lpthread", "-lcap"]
 OUT_CAP = 256 * 1024
+PROBE_CAP = 8 * 1024 * 1024  # G11 prints a line per field, GPU and path
 SYMBOL_CAP = 64 * 1024 * 1024  # readelf -rW of the fake is several MB
 
 
@@ -209,7 +210,12 @@ class Runner:
         return out
 
     # -- G10 --------------------------------------------------------------
-    def unit_tests(self, mutant: bool = False, filter_tests: list[str] | None = None) -> dict:
+    def unit_tests(
+        self,
+        mutant: bool = False,
+        filter_tests: list[str] | None = None,
+        also_filter: list[str] | None = None,
+    ) -> dict:
         d = self._step_dir(("base", "head") if mutant else ("head",))
         try:
             rdc = d / "head" / c.RDC
@@ -223,10 +229,57 @@ class Runner:
             args = ["./gate_bin/rdc_field_values_tests"]
             if filter_tests:
                 args.append("--gtest_filter=" + ":".join(filter_tests))
-            rc, out, timed_out = self.exec(
-                args, cwd=rdc, timeout=180, env={"LD_LIBRARY_PATH": str(rdc / "gate_bin")}
-            )
-            return {"built": True, "passed": rc == 0, "log": out, "timed_out": timed_out}
+            env = {"LD_LIBRARY_PATH": str(rdc / "gate_bin")}
+            rc, out, timed_out = self.exec(args, cwd=rdc, timeout=180, env=env)
+            res = {"built": True, "passed": rc == 0, "log": out, "timed_out": timed_out}
+            if also_filter and not timed_out:
+                # The same tests on their own: a test may not pass only after the others ran.
+                rc, out, timed_out = self.exec(
+                    [args[0], "--gtest_filter=" + ":".join(also_filter)],
+                    cwd=rdc,
+                    timeout=180,
+                    env=env,
+                )
+                res["alone"] = {"passed": rc == 0, "log": out, "timed_out": timed_out}
+            return res
+        finally:
+            self._done(d)
+
+    # -- G11 --------------------------------------------------------------
+    def field_probe(self, probe: str) -> dict:
+        """Builds the BASE test file plus probe against each side's fetcher and fake, then
+        runs base, head and base again, each starting later than the one before."""
+        d = self._step_dir(("base", "head"))
+        try:
+            text = (self.base / c.UNIT_TEST).read_text(encoding="utf-8")
+            at = text.rindex("}  // namespace")
+            source = text[:at] + probe + "\n" + text[at:]
+            for side in ("base", "head"):
+                rdc = d / side / c.RDC
+                test = d / side / c.UNIT_TEST
+                test.unlink()
+                test.write_text(source, encoding="utf-8")
+                if self.user is not None:
+                    os.chown(test, self.user, self.user)
+                ok, log = self._build_unit_tests(rdc)
+                if not ok:
+                    return {"built": False, "side": side, "log": log}
+            out: dict = {"built": True}
+            for name, side, delay in (
+                ("base1", "base", 0),
+                ("head", "head", 700),
+                ("base2", "base", 1500),
+            ):
+                rdc = d / side / c.RDC
+                rc, log, timed_out = self.exec(
+                    ["./gate_bin/rdc_field_values_tests", "--gtest_filter=DmeSyncProbe.*"],
+                    cwd=rdc,
+                    timeout=180,
+                    env={"LD_LIBRARY_PATH": str(rdc / "gate_bin"), "DMESYNC_DELAY_MS": str(delay)},
+                    cap=PROBE_CAP,
+                )
+                out[name] = {"rc": rc, "log": log, "timed_out": timed_out}
+            return out
         finally:
             self._done(d)
 

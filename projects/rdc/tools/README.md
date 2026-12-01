@@ -76,19 +76,24 @@ The gates run before anything is published:
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
 | G4 | No existing enumerator moves. New enumerators are appended and match `rdc_bootstrap.py`. |
-| G5 | Each new field is described, served and wired like its reference field. |
-| G6 | The fake supports each newly called `amdsmi_get_*`, and each new reading is asserted. |
+| G5 | Each new field is described, served and wired like its reference field. Only new fields gain rows, profiler entries or list entries, and the fetcher names each new field in code. |
+| G6 | The fake supports each newly called `amdsmi_get_*`, each new reading is asserted, and each new test reads its field. |
 | G7 | The six affected source files compile. New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
-| G10 | The unit tests pass, each new test runs (it may not skip or disable itself), and each new test fails against the unchanged fetcher. |
+| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher. |
+| G11 | Every existing field reads the same on the fake GPUs, one at a time and in a bulk fetch: the base fetcher and fake against the changed ones. A value that changes between two base runs (a counter) is compared by status only. |
 
-The compile and test gates (G3, G4, G7, G10) run only after the file checks
+The compile and test gates (G3, G4, G7, G10, G11) run only after the file checks
 pass. The publish job runs the file checks (G1, G1b, G2, G5, G6, G8, G9) again
 on the patch before it commits it; the compile and test gates ran in the agent
 job on the same trees.
 
 These checks are heuristics, not a sandbox. Review a bot PR as untrusted code.
+
+The agent job runs in a container capped at 32 GB of memory and 8192
+processes. The runner's network is not restricted: code the gates compile and
+run could reach what the runner reaches if it got past G1b and G7.
 
 ## Running it
 

@@ -489,3 +489,29 @@ def test_assert_pr_checks_base_head_repo_and_sha(fake_gh):
     assert set(
         publish.assert_pr(REPO, 5, "develop", "automation/rdc-dme-sync-1-1", SHA, ["a"])
     ) == {"base", "head repository", "head ref or sha"}
+
+
+def test_check_summary_refuses_malformed_hashes_and_fields():
+    import dme_rdc_sync_agent as cli
+
+    plan_data = {"handled": ["GPU_A"], "base_ref": "develop", "base_sha": SHA}
+    good = {
+        "handled": ["GPU_A"],
+        "base_ref": "develop",
+        "base_sha": SHA,
+        "drift16": c.drift16(["GPU_A"]),
+    }
+    cli.check_summary(dict(good, patch_sha16="0123456789abcdef"), plan_data, True)
+    with pytest.raises(c.StepError, match="patch hash"):
+        cli.check_summary(dict(good, patch_sha16="0123; rm -rf /"), plan_data, True)
+    with pytest.raises(c.StepError, match="malformed field"):
+        cli.check_summary(dict(good, decisions=[{"rdc_field": "RDC_FI_X`"}]), plan_data, True)
+
+
+def test_pr_body_names_both_bases_when_the_base_moved():
+    plan_data = {"handled": ["GPU_A"], "base_ref": "develop", "base_sha": "f" * 40}
+    summary = dict(summary_for([IMPLEMENT]), base_sha=SHA)
+    body = publish.pr_body(summary, plan_data, "https://github.com/x/actions/runs/1", None, "123")
+    assert f"on base {SHA[:12]}" in body and f"applies it to {'f' * 12}" in body
+    same = publish.pr_body(dict(summary, base_sha="f" * 40), plan_data, "u", None, "123")
+    assert "applies it to" not in same
