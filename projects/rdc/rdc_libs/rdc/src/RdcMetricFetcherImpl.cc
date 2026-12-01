@@ -1460,8 +1460,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_HEALTH_GFX_CLK_LMT_THM_PCT:
     case RDC_HEALTH_LOW_UTIL_ACC:
     case RDC_HEALTH_LOW_UTIL_PCT:
-    case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC:
-    case RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT: {
+    case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC: {
       amdsmi_violation_status_t violation_status = {};
       ret = amdsmi_get_violation_status(processor_handle, &violation_status);
       value->status = Smi2RdcError(ret);
@@ -1510,8 +1509,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           case RDC_HEALTH_GFX_CLK_LMT_THM_PCT:
           case RDC_HEALTH_LOW_UTIL_ACC:
           case RDC_HEALTH_LOW_UTIL_PCT:
-          case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC:
-          case RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT: {
+          case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC: {
             // Driver 1.8 XCP/XCC fields
             switch (field_id) {
               case RDC_HEALTH_GFX_CLK_LMT_PWR_ACC:
@@ -1534,9 +1532,6 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
                 break;
               case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC:
                 raw = violation_status.acc_gfx_clk_below_host_limit_total[0][0];
-                break;
-              case RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT:
-                raw = violation_status.per_gfx_clk_below_host_limit_total[0][0];
                 break;
               default:
                 break;

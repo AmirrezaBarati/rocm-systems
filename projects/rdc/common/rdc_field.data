@@ -307,7 +307,6 @@ FLD_DESC_ENT(RDC_HEALTH_GFX_CLK_LMT_THM_PCT,      "Gfx clk below host limit ther
 FLD_DESC_ENT(RDC_HEALTH_LOW_UTIL_ACC,              "Low utilization violation accumulated count","LOW_UTIL_ACC",            true)
 FLD_DESC_ENT(RDC_HEALTH_LOW_UTIL_PCT,              "Low utilization violation percentage",       "LOW_UTIL_PCT",            true)
 FLD_DESC_ENT(RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC,    "Gfx clk below host limit total acc count",   "GFX_CLK_TOT_ACC",          true)
-FLD_DESC_ENT(RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT,    "Gfx clk below host limit total viol %",      "GFX_CLK_TOT_PCT",          true)
 
 // CPU-related fields description
 FLD_DESC_ENT(RDC_FI_CPU_SKT_COUNT,             "Number of CPU sockets",                       "CPU_SKT_COUNT",             false)

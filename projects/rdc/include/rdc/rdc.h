@@ -501,7 +501,6 @@ typedef enum {
   RDC_HEALTH_LOW_UTIL_ACC,           //!< Low utilization violation accumulated count
   RDC_HEALTH_LOW_UTIL_PCT,           //!< Low utilization violation percentage
   RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC,  //!< Gfx clock below host limit total accumulated count
-  RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT,  //!< Gfx clock below host limit total violation percentage
 
   /**
    * @brief RDC CPU related fields
