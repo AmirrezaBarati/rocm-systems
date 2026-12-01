@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import c
 
-from dme_sync import driver, sandbox
+from dme_sync import driver, runner, sandbox
 
 REL = "projects/rdc/include/rdc/rdc.h"
 
@@ -314,3 +314,17 @@ def test_sticky_problems(tmp_path):
     assert sandbox.sticky_problems((str(loose), str(sticky), str(tmp_path / "none"))) == [
         f"{loose} is writable by everyone but not sticky"
     ]
+
+
+def test_a_step_directory_that_survives_is_a_sandbox_error(tmp_path, monkeypatch):
+    d = tmp_path / "gate-x"
+    (d / "deep").mkdir(parents=True)
+
+    def too_deep(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr(runner.shutil, "rmtree", too_deep)
+    r = object.__new__(runner.Runner)
+    r.user = None
+    with pytest.raises(c.SandboxError, match="the step directory could not be removed"):
+        r._done(d)

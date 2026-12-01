@@ -484,9 +484,38 @@ def g1b_content(ctx: Ctx) -> Result:
         if rel == c.UNIT_TEST:
             r.errors += [f"{rel}: {e}" for e in test_rule(base, tokens, new_lines)]
         elif rel == c.FETCHER:
-            members = frozenset(fetcher_members(ctx.text("base", c.FETCHER_HEADER) or ""))
+            header = ctx.text("base", c.FETCHER_HEADER)
+            if header is None:
+                r.errors.append(f"{rel}: cannot read {c.FETCHER_HEADER} for the member rule")
+            members = frozenset(fetcher_members(header or ""))
             r.errors += [f"{rel}: {e}" for e in fetcher_rule(base, tokens, new_lines, members)]
     return r
+
+
+# Members of rdc_field_value, which every case block sets.
+RDC_VALUE_MEMBERS = frozenset({"status", "type", "value", "l_int", "dbl", "str", "ts", "field_id"})
+
+
+def field_reads(fetcher: str, field: str) -> tuple[set[str], set[str]]:
+    """The amd-smi calls and the struct members in the fetcher's code for `field`: its table rows
+    ({ field , gpu_metrics . member }) and its `case field :` block (up to the next label)."""
+    code = cxx.strip_comments(fetcher)
+    parts = re.findall(rf"\{{ {re.escape(field)} , ([^{{}}]*) \}}", code)
+    # The labels that share the block come right after it (case A : case B : { ... }).
+    m = re.search(rf"\bcase {re.escape(field)} :(?: case \w+ :)*", code)
+    if m:
+        end = re.search(r"\b(case \w+ :|default :)", code[m.end() :])
+        parts.append(code[m.end() : m.end() + end.start()] if end else code[m.end() :])
+    text = " ".join(parts)
+    apis = set(re.findall(r"\b(amdsmi_\w+) \(", text))
+    return apis, set(re.findall(r"(?:\.|->) (\w+)", text)) - RDC_VALUE_MEMBERS
+
+
+def fake_v_members(member: str) -> set[str]:
+    """The struct members a fake member sets from fake_values.inc (x . m [ i ] = V ( ... ) ;)."""
+    code = cxx.strip_comments(member)
+    sets = re.findall(r"(?:\.|->) (\w+) (?:\[ [^\]]* \] )*= ([^;]*);", code)
+    return {m for m, rhs in sets if re.search(r"\bV \(", rhs)}
 
 
 def named_readings(src: str) -> set[str]:
@@ -1732,7 +1761,7 @@ def g6_fake(ctx: Ctx) -> Result:
                 f"{tname}: the test must read {field_name} (in code, not only in a string)"
             )
         api = (d.get("source") or {}).get("api_or_counter") or ""
-        for n in sorted(set(re.findall(r"\bGpu0::(\w+)", body)) & shared):
+        for n in sorted(named_readings(body) & shared):
             if not ('"RDC_FAKE_FAIL"' in body and re.search(rf'"{re.escape(api)}\b', body)):
                 r.errors.append(
                     f"{tname}: Gpu0::{n} is shared by several fake members; also fail {api} "
@@ -2074,7 +2103,25 @@ def g10_tests(ctx: Ctx) -> Result:
     if r.errors:
         return r
     if not named:
-        # A reading that grows with time (the energy counter) has no Gpu0 constant to compare.
+        # A reading that grows with time (the energy counter) has no Gpu0 constant to compare;
+        # one the fake reports from fake_values.inc (V()) does.
+        sides = [fake_members(ctx.text(s, c.FAKE) or "") for s in ("base", "head")]
+        fetcher = ctx.text("head", c.FETCHER) or ""
+        served: set[str] = set()
+        for d in amd:
+            apis, read = field_reads(fetcher, str(d.get("rdc_field")))
+            # The declared API too: gpu_metrics fields are read through a helper.
+            apis.add(str((d.get("source") or {}).get("api_or_counter") or ""))
+            for api in apis:
+                for members in sides:
+                    served |= read & fake_v_members(members.get(api, ""))
+        if served:
+            r.errors.append(
+                "a new test must compare the field's value with the fake's reading (Gpu0::NAME): "
+                f"the fake sets {', '.join(sorted(served))} from fake_values.inc, and G10 then "
+                "changes it"
+            )
+            return r
         r.notes.append(
             "the new tests compare no fake reading (Gpu0::NAME), so G10 cannot check that they "
             "test the value: listed under Needs validation"
@@ -2090,10 +2137,8 @@ def g10_tests(ctx: Ctx) -> Result:
         return r
     shifted = run.get("shifted") or {}
     if shifted.get("timed_out") or "log" not in shifted:
-        r.notes.append(
-            "the test run with changed readings did not finish: listed under Needs validation"
-        )
-        ctx.results.setdefault("needs_validation", []).extend(d.get("rdc_field") for d in amd)
+        # The same tests just finished with the readings unchanged.
+        r.errors.append("the new tests did not finish when the fake's readings changed")
         return r
     passed = set(re.findall(r"^\[       OK \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))
     failed = set(re.findall(r"^\[  FAILED  \] (\w+\.\w+) \(", shifted["log"], re.MULTILINE))

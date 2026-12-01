@@ -294,7 +294,8 @@ def pr_body(
     if needs:
         lines += ["", "## Needs validation", ""]
         lines += [
-            f"- {c.sanitize(n, 80)}: its test could not be run against the unchanged fetcher"
+            f"- {c.sanitize(n, 80)}: G10 could not confirm that its test checks the field "
+            "(see the G10 line above)"
             for n in needs
         ]
     files = summary.get("files") or []

@@ -111,7 +111,8 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   `tests/fake_amdsmi/fake_values.inc` (GPU g reads base + step * g, wrapped at modulo; 0 = no wrap).
   Compare the field's value with what that reading predicts. The gates run the new test again
   with the readings it names changed in the fake, and the test must then fail; a comment, or a
-  check that holds for any value, does not count.
+  check that holds for any value, does not count. When the fake sets the struct member your
+  field reads through `V(k<NAME>, ...)`, the test must name `Gpu0::<NAME>`.
 - If the fake already returns a reading for that API, use it. Add a new `FAKE_VALUE` row only when
   the API's reading is not served yet; its readings must differ from every other row's on each of
   8 GPUs and from each other (keep base < modulo), and exactly one fake member uses it.

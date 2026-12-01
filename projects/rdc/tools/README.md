@@ -92,7 +92,7 @@ The gates run before anything is published:
 | G7 | Each changed source file compiles (a change to `fake_values.inc` or `rdc_field.data` compiles the files that include it). New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
-| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher and when the fake readings it names change (`DMESYNC_FAKE_SHIFT`). A new test that names no reading, for a reading that grows with time, is listed under Needs validation. |
+| G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher and when the fake readings it names change (`DMESYNC_FAKE_SHIFT`). A new test must name the reading (`Gpu0::NAME`) when the fake sets the struct member its field reads through `V()`; one that names no reading (a reading that grows with time) is listed under Needs validation. |
 | G11 | Every existing field reads the same with the base fetcher and fake as with the changed ones: on 4 and 8 GPUs, 2 GPUs of 4 partitions and 1 GPU of 8; with the fetcher's getters returning "not available" values, writing nothing, or failing; and with failing GPU metrics. One entity past the last is read too, one at a time and in a bulk fetch, and the new fields are read first, so state they leave behind shows. A value that changes between two base runs (a counter) must keep one of their statuses and stay within their range. |
 
 The compile and test gates (G4, G7, G10, G11) run only after the file checks
@@ -147,7 +147,7 @@ To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
 | `gates_failed` | The change failed the gates in every round the run had time and budget for. | The tracking issue lists the last errors. |
 | `gateway_error` | The gateway refused or did not answer (in the preflight, or in every round). | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
 | `sandbox_error` | The job could not set up or keep its sandbox: the self-test found something the agent users could change or read, the base's tests do not build, or a confined user's process or file outlived its step. | The run's notes name it; fix the runner or the tools. |
-| `agent_failed` | The CLI or the driver failed. | Read the agent job's log. |
+| `agent_failed` | The agent job failed before it produced a result: the toolchain install (an unreachable package mirror, for example), the CLI or the driver. | Read the agent job's log. |
 | `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing; for a closed-PR, failed or held rule, rerun with `force`. |
 
 A red `check` job with "map them by hand" means DME has metric names that are
@@ -208,11 +208,14 @@ gateway key.
 - The agent (Claude Code with Read, Glob, Grep, and Edit on the 11 files) runs
   as `rdcagent` (uid 61420). Compiles and tests run as `rdcgate` (uid 61421).
   Both have no capabilities and no supplementary groups.
-- A self-test proves that neither user can do any of these: read the proxy's
+- A self-test checks that neither user can do any of these: read the proxy's
   environment, read the token or the proxy's state, reach the Docker socket,
   or write or own the runner's command files, the job's work directories, or
   their parents (a sticky parent such as `/tmp` only if they own it or the
-  child).
+  child). It also checks that they own nothing, and that nothing is writable
+  by everyone, in what later root steps run or read: the actions this job
+  uses, the runner's externals, `/github/workflow`, the Node.js install, and
+  git's config in the job's home.
 - Every process of those users has limits: 512 processes, 256 MB per file,
   CPU time, and 8 GB of memory for gate steps. The process limit counts per
   uid on the host, so other containers on the runner that use those uids share

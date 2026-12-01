@@ -610,6 +610,24 @@ BAD = [
         "G1b",
     ),
     (
+        "a shared reading checked without failing its other member",
+        "jpeg",
+        TEST,
+        "after",
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_NE(value.value.l_int, Gpu0::SOCKET_POWER_W);\n",
+        "G6",
+    ),
+    (
+        "a deleted line in bulk_fetch_smi_fields",
+        "energy",
+        FETCHER,
+        "replace",
+        "          value.field_value.value.l_int *= 1000000;\n",
+        "",
+        "G1b",
+    ),
+    (
         "a new reading named only in a comment",
         "jpeg",
         TEST,
@@ -803,6 +821,8 @@ EXPECT = {
     "an edit under ENABLE_ESMI_LIB": "not built by the gates",
     "a new reading named only in a comment": "a new reading must be checked by a new test",
     "a new field that uses a fetcher member": "may not use the fetcher's member async_metrics_",
+    "a shared reading checked without failing its other member": "Gpu0::SOCKET_POWER_W is shared",
+    "a deleted line in bulk_fetch_smi_fields": "must keep their code",
 }
 
 
@@ -1555,19 +1575,22 @@ def test_g11_fails_when_the_probe_does_not_build_with_the_change(s2_cases, tmp_p
 class StubRunner:
     """Canned unit-test logs for G10's bookkeeping."""
 
-    def __init__(self, full, alone, mutant):
-        self.full, self.alone, self.mutant = full, alone, mutant
+    def __init__(self, full, alone, mutant, shifted=None):
+        self.full, self.alone, self.mutant, self.shifted = full, alone, mutant, shifted
 
     def unit_tests(self, mutant=False, filter_tests=None, also_filter=None, shift=None):
         if mutant:
             return {"built": True, "passed": False, "log": self.mutant, "timed_out": False}
-        return {
+        res = {
             "built": True,
             "passed": True,
             "log": self.full,
             "timed_out": False,
             "alone": {"passed": True, "log": self.alone, "timed_out": False},
         }
+        if shift and self.shifted is not None:
+            res["shifted"] = self.shifted
+        return res
 
     def distinct_readings(self):
         return {"ok": True, "log": ""}
@@ -1584,6 +1607,142 @@ def test_g10_rejects_a_test_that_passes_only_after_the_others(s2_cases):
     assert any("must pass on its own" in e for e in errors(res, "G10")), res["G10"]
     ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
     assert gates.validate(ctx, only=("G10",))["G10"]["ok"]
+
+
+def gtest_lines(case):
+    name = "FieldValues." + case.field["test_name"]
+    return f"[       OK ] {name} (1 ms)\n", f"[  FAILED  ] {name} (1 ms)\n"
+
+
+def test_g10_wants_a_reading_when_the_fake_reports_one(s2_cases, tmp_path):
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        TEST,
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_GE(value.value.l_int, 0);\n",
+    )
+    ok_line, failed_line = gtest_lines(case)
+    ctx = case.ctx(head=head)
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
+    res = gates.validate(ctx, only=("G10",))
+    assert any(
+        "must compare the field's value with the fake's reading" in e and "jpeg_busy" in e
+        for e in errors(res, "G10")
+    ), res["G10"]
+    assert not ctx.results.get("needs_validation")
+
+
+@pytest.mark.parametrize(
+    "shifted,expect",
+    [
+        (None, "did not finish when the fake's readings changed"),
+        ({"passed": False, "log": "", "timed_out": True}, "did not finish when"),
+        ({"passed": False, "log": "", "timed_out": False}, "did not run with the changed readings"),
+        ("ok", "still passes when the fake's JPEG_BUSY_PCT readings change"),
+        ("failed", None),
+    ],
+    ids=["missing", "timed-out", "did-not-run", "passes", "fails"],
+)
+def test_g10_value_check_outcomes(s2_cases, shifted, expect):
+    case = s2_cases("jpeg")
+    ok_line, failed_line = gtest_lines(case)
+    if shifted in ("ok", "failed"):
+        log = ok_line if shifted == "ok" else failed_line
+        shifted = {"passed": shifted == "ok", "log": log, "timed_out": False}
+    ctx = case.ctx()
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line, shifted=shifted)
+    res = gates.validate(ctx, only=("G10",))
+    if expect is None:
+        assert res["G10"]["ok"], res["G10"]
+    else:
+        assert any(expect in e for e in errors(res, "G10")), res["G10"]
+    assert not ctx.results.get("needs_validation")
+
+
+def test_g10_lists_a_field_when_the_target_fake_cannot_shift(s2_cases):
+    case = s2_cases("jpeg")
+    ok_line, failed_line = gtest_lines(case)
+    ctx = case.ctx()
+    base_fake = ctx.text("base", gates.c.FAKE)
+    assert "DMESYNC_FAKE_SHIFT" in base_fake
+    ctx._cache[("base", gates.c.FAKE)] = base_fake.replace("DMESYNC_FAKE_SHIFT", "NO_SHIFT")
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
+    res = gates.validate(ctx, only=("G10",))
+    assert res["G10"]["ok"], res["G10"]
+    assert any("cannot change its readings" in n for n in res["G10"]["notes"]), res["G10"]
+    assert ctx.results.get("needs_validation") == [case.field["name"]]
+
+
+def test_g1b_refuses_a_fetcher_change_that_only_removes_guarded_code(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    ctx = case.ctx(head=head)
+    (head / FETCHER).write_text((ctx.base / FETCHER).read_text())
+    edit(head, FETCHER, "          value.field_value.value.l_int *= 1000000;\n", "")
+    res = gates.validate(ctx, only=("G1b",))
+    assert any("must keep their code" in e for e in errors(res, "G1b")), res["G1b"]
+
+
+def test_g1b_refuses_a_fetcher_change_when_the_header_is_missing(s2_cases):
+    case = s2_cases("energy")
+    ctx = case.ctx()
+    ctx._cache[("base", gates.c.FETCHER_HEADER)] = None
+    res = gates.validate(ctx, only=("G1", "G1b"))
+    assert any("cannot read" in e for e in errors(res, "G1b")), res["G1b"]
+
+
+def test_field_reads_finds_table_rows_and_shared_case_blocks():
+    src = (
+        "const Row kRows[] = {{RDC_FI_T, widen(gpu_metrics.xcp_stats[0].jpeg_busy[0])},\n"
+        "                     {RDC_FI_U, gpu_metrics.other}};\n"
+        "switch (f) {\n"
+        "  case RDC_FI_A:\n  case RDC_FI_B: {\n    amdsmi_get_x(h, &info);\n"
+        "    value->value.l_int = info.used;\n    break;\n  }\n"
+        "  case RDC_FI_C:\n    amdsmi_get_y(h, &v);  // amdsmi_get_z(h)\n    break;\n"
+        "  default:\n    amdsmi_get_w(h);\n}\n"
+    )
+    assert gates.field_reads(src, "RDC_FI_T") == (set(), {"xcp_stats", "jpeg_busy"})
+    assert gates.field_reads(src, "RDC_FI_A") == ({"amdsmi_get_x"}, {"used"})
+    assert gates.field_reads(src, "RDC_FI_C") == ({"amdsmi_get_y"}, set())
+    assert gates.field_reads(src, "RDC_FI_D") == (set(), set())
+
+
+def test_fake_v_members_lists_what_comes_from_fake_values():
+    member = (
+        "  const uint64_t acc = counter_ms();\n"
+        "  m.xcp_stats[0].jpeg_busy[0] = V(kJPEG_BUSY_PCT, p->gpu);\n"
+        "  m.pcie_bandwidth_acc = acc * (p->gpu + 1);\n"
+        "  info->used = V(kVRAM_USED, p->gpu);  // m.other = V(kX, 0);\n"
+        "  if (m.flags == V(kY, 0)) return;\n"
+    )
+    assert gates.fake_v_members(member) == {"jpeg_busy", "used"}
+
+
+def test_g10_lists_a_time_based_reading_that_names_no_constant(s2_cases, tmp_path):
+    # PR #17168's shape: amdsmi_get_gpu_metrics_info's fake reports other fields through V(),
+    # but sets pcie_bandwidth_acc from the time counter, so no Gpu0 constant exists for it.
+    case = s2_cases("jpeg")
+    head = case.fresh_head(tmp_path)
+    edit(
+        head,
+        FETCHER,
+        "widen(gpu_metrics.xcp_stats[0].jpeg_busy[0])",
+        "widen(gpu_metrics.pcie_bandwidth_acc)",
+    )
+    edit(
+        head,
+        TEST,
+        "    EXPECT_EQ(value.value.l_int, Gpu0::JPEG_BUSY_PCT);\n",
+        "    EXPECT_GE(value.value.l_int, 0);\n",
+    )
+    ok_line, failed_line = gtest_lines(case)
+    ctx = case.ctx(head=head)
+    ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
+    res = gates.validate(ctx, only=("G10",))
+    assert res["G10"]["ok"], res["G10"]
+    assert ctx.results.get("needs_validation") == [case.field["name"]]
 
 
 def test_read_changed_compares_counters_by_range():

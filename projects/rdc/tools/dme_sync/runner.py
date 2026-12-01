@@ -81,9 +81,7 @@ class Runner:
         except RecursionError:
             pass
         if os.path.lexists(d):
-            from . import sandbox
-
-            raise sandbox.SandboxError(f"{d.name}: the step directory could not be removed")
+            raise c.SandboxError(f"{d.name}: the step directory could not be removed")
 
     def exec(
         self,
