@@ -153,6 +153,9 @@ know the intent, the counters know what ran.
 HBM answers "am I limited by main memory", while L2 and vL1D show whether
 caches are absorbing the traffic.
 
+On gfx120x, the GL0 arithmetic intensity metric is `AI GL0` in ROCm 10.4 and
+later. ROCm 10.3 calls it `AI L0`. Both names refer to the same memory level.
+
 To compare many kernels, write the
 [analysis database](../../docs/how-to/analyze/cli.rst) with
 `--output-format db` and query it with SQL.
