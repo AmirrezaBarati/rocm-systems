@@ -45,20 +45,38 @@ on:
         type: string
         default: ''
   pull_request:
-    # The tooling and the files its gates and tests read.
+    # The tooling, the files the agent may edit, and the files its gates and tests read or build.
     paths:
-      - 'projects/rdc/include/rdc/rdc.h'
-      - 'projects/rdc/common/rdc_field.data'
+      - 'projects/rdc/include/**'
+      - 'projects/rdc/common/**'
       - 'projects/rdc/rdc_libs/rdc/src/RdcMetricFetcherImpl.cc'
       - 'projects/rdc/rdc_libs/rdc/src/RdcSmiLib.cc'
+      - 'projects/rdc/rdc_libs/rdc/src/SmiUtils.cc'
+      - 'projects/rdc/rdc_libs/bootstrap/**'
       - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc'
       - 'projects/rdc/python_binding/rdc_bootstrap.py'
       - 'projects/rdc/tests/fake_amdsmi/**'
       - 'projects/rdc/tests/unit/test_field_values.cc'
+      - 'projects/rdc/tests/ci/fake_gpu_golden.py'
+      - 'projects/rdc/tests/ci/test_fake_gpu_not_available.py'
+      - 'projects/rdc/.clang-format'
+      - 'projects/rdc/.codespellrc'
+      - 'projects/rdc/.pre-commit-config.yaml'
+      - 'projects/rdc/pyproject.toml'
+      - 'projects/amdsmi/include/amd_smi/amdsmi.h'
       - 'projects/rdc/tools/**'
       - '.github/workflows/rdc-dme-sync-check.yml'
 
 permissions: {}
+
+# One scheduled or dispatched run per target branch at a time, so a second run sees the first
+# one's PR instead of running the agent again. Pull requests get their own group.
+concurrency:
+  group: >-
+    rdc-dme-sync-${{ github.event_name == 'pull_request'
+    && format('pr-{0}', github.event.pull_request.number)
+    || (inputs.base == 'run-ref' && github.ref_name || 'develop') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -67,13 +85,11 @@ defaults:
 jobs:
   pr-check:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 30
-    concurrency:
-      group: rdc-dme-sync-pr-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+    # The tests take about 12 minutes on a 24.04 container; hosted runners can be slower.
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -118,7 +134,7 @@ jobs:
 
   check:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
@@ -225,7 +241,7 @@ jobs:
     container:
       image: ${{ vars.RDC_DOCKER_IMAGE || 'rocm/dev-ubuntu-22.04:7.2@sha256:05af5f04a06b04676d4c7438997d0deadaeb7478961ad621376e199bf3aeb644' }}
       # The agent and the gates share a self-hosted runner: cap the job's memory and processes.
-      options: --memory=32g --pids-limit=8192
+      options: --memory=32g --memory-swap=32g --pids-limit=8192
     permissions: {}
     timeout-minutes: 170
     concurrency:
@@ -379,7 +395,7 @@ jobs:
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.check.outputs.publish == 'true'
       && needs.agent.result != 'cancelled'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
@@ -493,7 +509,7 @@ jobs:
   tidy:
     needs: check
     if: needs.check.result == 'success' && needs.check.outputs.tidy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       issues: write

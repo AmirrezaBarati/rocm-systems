@@ -71,7 +71,33 @@ def test_the_agent_job_runs_in_a_container_with_a_time_limit():
     assert agent["concurrency"]["cancel-in-progress"] is False
     container = agent["container"]
     assert "@sha256:" in container["image"]
-    assert container["options"] == "--memory=32g --pids-limit=8192"
+    assert container["options"] == "--memory=32g --memory-swap=32g --pids-limit=8192"
+
+
+def test_the_cleanup_kills_both_sandbox_users():
+    from dme_sync import sandbox
+
+    script = "\n".join(step.get("run", "") for _, step in steps())
+    killed = {int(u) for u in re.findall(r"pkill -9 -u (\d+)", script)}
+    assert killed == {sandbox.AGENT_UID, sandbox.GATE_UID}
+
+
+def test_runs_of_one_target_wait_for_each_other():
+    conc = DATA["concurrency"]
+    assert "github.event.pull_request.number" in conc["group"]
+    assert "github.ref_name" in conc["group"] and "'develop'" in conc["group"]
+    assert conc["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    # A job group named like the workflow group deadlocks; the job groups must differ.
+    for name, job in JOBS.items():
+        if "concurrency" in job:
+            assert not job["concurrency"]["group"].startswith("rdc-dme-sync-pr-"), name
+            assert job["concurrency"]["group"].split("${{")[0] != "rdc-dme-sync-", name
+
+
+def test_hosted_jobs_pin_the_runner_image():
+    assert "ubuntu-latest" not in TEXT
+    hosted = [j["runs-on"] for j in JOBS.values() if "vars." not in str(j["runs-on"])]
+    assert hosted and set(hosted) == {"ubuntu-24.04"}
 
 
 def test_no_auto_merge_or_review_anywhere():

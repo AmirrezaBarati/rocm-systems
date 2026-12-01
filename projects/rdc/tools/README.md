@@ -17,9 +17,10 @@ Exporter (DME) publishes. All of them run from
 
 ## What the workflow does
 
-- **On a pull request** that touches `rdc.h`, `rdc_field.data`, these tools or
-  the workflow, the `pr-check` job runs. It fails only on drift that the PR
-  introduces, or on a mapping that no longer parses. It also runs `tests/`.
+- **On a pull request** that touches these tools, the workflow, a file the
+  agent may edit, or a file the gates and tests read or build (see `paths:` in
+  the workflow), the `pr-check` job runs. It fails on drift that the PR
+  introduces or on a mapping that no longer parses, and it runs `tests/`.
 - **Every Monday at 09:23 UTC, and on dispatch,** the `check` job compares DME
   with the mapping. Drift is a DME metric the mapping does not list, a row
   whose RDC field is gone, or a row for a metric DME dropped. An AI agent
@@ -32,7 +33,8 @@ Exporter (DME) publishes. All of them run from
   base branch (label `rdc-dme-sync`) that says why.
 - When no drift is left, the tracking issue is closed.
 - A run is red when it ends without a PR, a held patch or a skip; the tracking
-  issue says why.
+  issue says why. A run that ends in `gateway_error`, `sandbox_error` or
+  `agent_failed` sets no skip rule, so the next run tries again.
 - The agent does not run while one of these is true:
   - any bot PR for that base branch is open (`force` does not change this);
   - the newest bot PR closed without merging was for the same drift;
@@ -72,20 +74,20 @@ The gates run before anything is published:
 | Gate | Checks |
 |---|---|
 | G1 | Only those files changed, and the change stays within the size limits. |
-| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, casts to pointers, file or process calls, or other risky tokens. Fake knobs that name files are refused. |
+| G1b | Per-file content rules. For example, only enumerator rows inside `rdc_field_t`, and fake changes only inside `amdsmi_*` functions. No preprocessor lines, casts to pointers, file or process calls, state kept between calls (static locals, `thread_local`, atomics), or other risky tokens. Fake knobs that name files are refused. |
 | G2 | The mapping keeps its style, and each reason is specific. |
 | G3 | The sync check no longer reports the handled metrics. |
 | G4 | No existing enumerator moves. New enumerators are appended and match `rdc_bootstrap.py`. |
 | G5 | Each new field is described, served and wired like its reference field. Only new fields gain rows, profiler entries or list entries, and the fetcher names each new field in code. |
 | G6 | The fake supports each newly called `amdsmi_get_*`, each new reading is asserted, and each new test reads its field. |
-| G7 | The six affected source files compile. New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
+| G7 | Each changed source file compiles (a change to `fake_values.inc` or `rdc_field.data` compiles the files that include it). New code calls nothing new beyond `amdsmi_get_*` and a short allowlist, and no function gains a reference to file, process or network calls. |
 | G8 | The CHANGELOG has one entry for the new fields. |
 | G9 | The agent's summary matches the change. |
 | G10 | The unit tests pass, each new test runs (it may not skip or disable itself) and passes on its own, and each new test fails against the unchanged fetcher. |
-| G11 | Every existing field reads the same on the fake GPUs, one at a time and in a bulk fetch: the base fetcher and fake against the changed ones. A value that changes between two base runs (a counter) is compared by status only. |
+| G11 | Every existing field reads the same with the base fetcher and fake as with the changed ones: on 4 and 8 GPUs, on 2 GPUs of 4 partitions and with failing GPU metrics, one entity past the last included, one at a time and in a bulk fetch. A value that changes between two base runs (a counter) must keep one of their statuses and stay within their range. |
 
-The compile and test gates (G3, G4, G7, G10, G11) run only after the file checks
-pass. The publish job runs the file checks (G1, G1b, G2, G5, G6, G8, G9) again
+The compile and test gates (G4, G7, G10, G11) run only after the file checks
+pass, and G10 and G11 only after G4 and G7 pass. G3 always runs. The publish job runs the file checks (G1, G1b, G2, G5, G6, G8, G9) again
 on the patch before it commits it; the compile and test gates ran in the agent
 job on the same trees.
 
@@ -122,8 +124,28 @@ Inputs:
 | `base` | `run-ref` targets the branch you dispatch from. It is accepted only from `users/<name>/rdc-dme-sync-sandbox-<slug>` branches, for testing. |
 | `publish_run_id`, `publish_patch_sha` | Publish an earlier run's patch, as shown above. |
 
+To stop the workflow, disable it: `gh workflow disable rdc-dme-sync-check.yml`
+(or Actions > RDC-DME Metric Sync Check > Disable workflow). Held mode stops
+PRs, not the agent.
+
+### Outcomes
+
+| Outcome | Meaning | What to do |
+|---|---|---|
+| `pr` | A draft PR opened. | Review it (see below). |
+| `held` | The patch passed and waits for a person. | Read the patch in the run's artifact, then publish it as shown above. |
+| `all_missing` | Every metric stays `missing` or `skipped`; nothing to publish. | Read the reasons in the tracking issue. |
+| `gates_failed` | The change failed the gates in all three rounds. | The tracking issue lists the last errors. |
+| `gateway_error` | The gateway refused or did not answer. | Check the key and `RDC_DME_SYNC_GATEWAY_URL`. |
+| `sandbox_error` | The job could not set up its sandbox or its trees: the self-test found something the agent users could change or read, or the base's tests do not build. | The run's notes name it; fix the runner or the tools. |
+| `agent_failed` | The CLI or the driver failed. | Read the agent job's log. |
+| `skipped` | A skip rule applied, or a bot PR opened meanwhile. | Nothing, or rerun with `force`. |
+
+Each run keeps the sync report for 7 days, and the plan and the agent result
+(summary, patch) for 14 days, as artifacts.
+
 To check the gates on two trees locally (as the current user, without the
-sandbox):
+sandbox), for example to reproduce a `gates_failed` run from its artifact:
 
 ```sh
 python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
@@ -136,12 +158,23 @@ python3 projects/rdc/tools/dme_rdc_sync_agent.py validate --base <base tree> \
 |---|---|---|
 | `LSTT_GITHUB_AGENTS` | secret | The LLM gateway key. Only the proxy-start step reads it. The agent never sees it. |
 | `APP_ID`, `APP_PRIVATE_KEY` | secrets | The app that opens the PR. Its token is minted with pull-requests write only. |
-| `RDC_DME_SYNC_AUTO_PUBLISH` | variable | `false` = held mode: the workflow opens no PR. The tracking issue gives the `publish_run_id` command for a person to run after reading the patch. |
+| `RDC_DME_SYNC_AUTO_PUBLISH` | variable | Unset: the workflow opens draft PRs itself. `false` = held mode: it opens no PR, and the tracking issue gives the `publish_run_id` command for a person to run after reading the patch. A run of another branch against develop is always held. |
 | `RDC_DME_SYNC_MODEL` | variable | Model for scheduled runs. |
 | `RDC_DME_SYNC_RUNNER` | variable | Runner label for the agent job (default `lstt-ci-runner`, which can reach the gateway). |
 | `RDC_DME_SYNC_GATEWAY_URL` | variable | Gateway URL (https, `*.amd.com`, port 443). |
 | `RDC_DME_SYNC_REVIEWERS` | variable | Up to 5 users to request a review from on each PR. |
 | `RDC_DOCKER_IMAGE` | variable | Job container (default: the RDC CI image, pinned by digest). |
+
+Before the first run: set the three secrets; install the app on the repository
+with pull-requests write; check that `RDC_DME_SYNC_RUNNER` runners can reach
+the gateway; check that the `rdc-dme-sync` label exists (the PRs and the
+tracking issue carry it).
+
+Cost per run is bounded by 3 rounds, 600 gateway requests (250 per round) and
+150 minutes; the 60 USD cap applies only when the CLI can price the model.
+In testing, runs that reached the agent cost 1.70 to 9.11 USD. Over time the
+bound is the weekly schedule plus dispatches, so set a spend limit on the
+gateway key.
 
 ## How the agent job is confined
 
@@ -194,6 +227,12 @@ like any other RDC change.
   test checks that the two agree.
 - **Rotating the key:** update the `LSTT_GITHUB_AGENTS` secret. Nothing else
   stores it.
+- **Changing the app:** update `BOT` in `dme_sync/plan.py`, or the skip rules
+  no longer see the bot's PRs.
+- **Changing the unit-test build** (a new source file for
+  `tests/unit/test_field_values.cc`): update `_build_unit_tests` in
+  `dme_sync/runner.py`, or every run stops with `sandbox_error` ("the
+  field-value tests do not build on the base").
 - **Runner offline:** the agent job waits in the queue. A newer run can
   replace a pending one; the next scheduled run picks the drift up again.
 - **After a change to the workflow or tools merges:** run

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -247,8 +248,8 @@ class Runner:
 
     # -- G11 --------------------------------------------------------------
     def field_probe(self, probe: str) -> dict:
-        """Builds the BASE test file plus probe against each side's fetcher and fake, then
-        runs base, head and base again, each starting later than the one before."""
+        """Builds the BASE test file plus probe against each side's fetcher and fake, then runs
+        the base twice (starting at 0 and 1500 ms) and the change once (at 700 ms)."""
         d = self._step_dir(("base", "head"))
         try:
             text = (self.base / c.UNIT_TEST).read_text(encoding="utf-8")
@@ -264,11 +265,20 @@ class Runner:
                 ok, log = self._build_unit_tests(rdc)
                 if not ok:
                     return {"built": False, "side": side, "log": log}
+            if self.user is not None:
+                # The gate user may run the base build but not change it.
+                from . import sandbox
+
+                sandbox.chown_tree(d / "base", 0)
+                for p in (d / "base").rglob("*"):
+                    if not p.is_symlink():
+                        p.chmod(stat.S_IMODE(p.lstat().st_mode) & ~0o022)
             out: dict = {"built": True}
+            # Both base runs first, so code of the change never runs before a base run ends.
             for name, side, delay in (
                 ("base1", "base", 0),
-                ("head", "head", 700),
                 ("base2", "base", 1500),
+                ("head", "head", 700),
             ):
                 rdc = d / side / c.RDC
                 rc, log, timed_out = self.exec(
@@ -471,7 +481,11 @@ TEST(DmeSyncCanary, FileKnobsAreRejected) {
                 os.chown(test, self.user, self.user)
             ok, log = self._build_unit_tests(rdc)
             if not ok:
-                return False, "the canary does not build"
+                # No change can pass G10 or G11 then: stop before the agent runs.
+                raise c.StepError(
+                    "the field-value tests do not build on the base; if their sources "
+                    "changed, update _build_unit_tests in dme_sync/runner.py"
+                )
             rc, out, timed_out = self.exec(
                 ["./gate_bin/rdc_field_values_tests", "--gtest_filter=DmeSyncCanary.*"],
                 cwd=rdc,

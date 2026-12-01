@@ -8,9 +8,11 @@ import re
 import tempfile
 from pathlib import Path
 
+import pytest
 import s2
 from conftest import REPO, edit, has_rocm_headers, needs_build
 
+from dme_sync import common as c
 from dme_sync import gates, runner
 
 
@@ -29,7 +31,10 @@ def test_with_fake_accepts_exactly_the_fakes_knobs_without_the_file_knobs():
     knobs = set(re.findall(r'"(RDC_FAKE_[A-Z0-9_]+)"', fake))
     test = (REPO / s2.UNIT_TEST).read_text()
     table = re.search(r"constexpr const char\* kKnobs\[\] = \{(.*?)\};", test, re.S)
-    assert table, "kKnobs is gone from test_field_values.cc"
+    assert table, (
+        "kKnobs is gone from test_field_values.cc: point this test and Runner.CANARY in "
+        "dme_sync/runner.py at the new knob check"
+    )
     listed = set(re.findall(r'"(RDC_FAKE_[A-Z0-9_]+)"', table.group(1)))
     assert set(gates.FILE_KNOBS) <= knobs
     assert listed == knobs - set(gates.FILE_KNOBS)
@@ -47,7 +52,11 @@ def test_target_canary_holds_here_and_fails_without_the_knob_check(tmp_path):
         "ASSERT_TRUE(true || is_knob(knob.first))",
     )
     ok, note = make_runner(root, tmp_path).canary()
-    assert not ok and note
+    assert not ok and note == "with_fake does not reject RDC_FAKE_LOG / RDC_FAKE_ARM"
+    test = root / s2.UNIT_TEST
+    test.write_text(test.read_text() + "\nthis is not C++;\n")
+    with pytest.raises(c.StepError, match="update _build_unit_tests"):
+        make_runner(root, tmp_path).canary()
 
 
 @needs_build

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import datetime as dt
 import difflib
-import importlib.util
 import json
 import os
 import re
@@ -210,13 +209,6 @@ def preflight(layout: Layout, model: str, port: int, state: State) -> bool:
         write_token(layout, "")
         sandbox.kill_user(sandbox.AGENT_UID)
     return ok
-
-
-def load_sync_check(layout: Layout):
-    spec = importlib.util.spec_from_file_location("dme_rdc_metric_sync_check", layout.sync_check)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def sync_report(layout: Layout, tree: Path) -> dict:
@@ -430,7 +422,7 @@ def run(
         summary.update(outcome="gateway_error", notes=state.notes)
         return summary
     base_values = base_enum_values(layout)
-    sync = load_sync_check(layout)
+    sync = c.load_sync_check(layout.sync_check)
     dme_metrics = set(sync.parse_dme_metrics_from_go(layout.dme))
     prompt = make_prompt(layout, metrics)
     results: dict = {}

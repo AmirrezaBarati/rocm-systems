@@ -168,3 +168,48 @@ def test_remove_owned_deletes_only_the_users_entries(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["file", "link", "mine"]
     sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_remove_owned_fails_when_something_survives(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("x")
+    monkeypatch.setattr(sandbox.os, "unlink", lambda path: None)
+    with pytest.raises(c.StepError, match="survive the cleanup"):
+        sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+
+
+def test_remove_owned_skips_vanished_entries_and_fails_on_unreadable_ones(tmp_path, monkeypatch):
+    class Entry:
+        path = str(tmp_path / "x")
+
+        def __init__(self, error):
+            self.error = error
+
+        def stat(self, follow_symlinks=True):
+            raise self.error
+
+    entries = [Entry(FileNotFoundError())]
+    monkeypatch.setattr(sandbox.os, "scandir", lambda root: iter(entries))
+    sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+    entries[:] = [Entry(PermissionError("denied"))]
+    with pytest.raises(PermissionError):
+        sandbox.remove_owned(os.getuid(), roots=(str(tmp_path),))
+
+
+def test_loose_entries_reports_a_confined_users_symlink(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    link = d / "node"
+    link.symlink_to("/usr/bin/env")
+    found = sandbox.loose_entries([str(d)], {os.getuid()})
+    assert f"{link} belongs to a confined user" in found
+
+
+def test_sticky_problems(tmp_path):
+    loose, sticky = tmp_path / "loose", tmp_path / "sticky"
+    loose.mkdir()
+    sticky.mkdir()
+    loose.chmod(0o777)
+    sticky.chmod(0o1777)
+    assert sandbox.sticky_problems((str(loose), str(sticky), str(tmp_path / "none"))) == [
+        f"{loose} is writable by everyone but not sticky"
+    ]

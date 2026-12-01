@@ -33,7 +33,7 @@ exporter code that fills it, and the amd-smi call or profiler counter behind it)
 Try `map` before `implement`. Change no other mapping row. Keep the file's style: one row per line,
 keys in the order `dme`, `rdc`, `status`, then `reason` or `note`. A `missing` or `skipped` row has
 `"rdc": null` and a `reason` of at least 20 characters that says what you checked (never "needs
-investigation"). `reason` and `note` use only letters, digits, spaces and `_.,:;()/%+-`.
+investigation"). `reason` and `note` use only letters, digits, spaces and `_.,:;()/%+'*=-`.
 
 ## Implementing a field
 
@@ -53,7 +53,7 @@ Rules:
   power, PCIe, utilization, page, XGMI, profiler or HEALTH; never ECC, events or CPU), written like
   its neighbors, with no explicit value: `  RDC_FI_NAME,  //!< what it is`. Never renumber.
 - `rdc_field.data`: one `FLD_DESC_ENT(RDC_FI_NAME, "description", "LABEL", true)` row with a unique
-  label; descriptions use only letters, digits, spaces and `_.,:;()/%+-`.
+  label; descriptions use only letters, digits, spaces and `_.,:;()/%+'*=-`.
 - `RdcSmiLib.cc`: add amd-smi fields to the list in `rdc_telemetry_fields_query`, or they are never
   served.
 - `RdcMetricFetcherImpl.cc`: read it like the reference does, with the same not-supported handling.
@@ -113,8 +113,9 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   starts with `if (auto st = enter(__func__, processor_handle, &p, out)) return done(st);` like the
   others. Call only the helpers enter, enter_global, done, V, lookup_proc, lookup_socket, poison,
   sentinel, fill_sentinel, counter_ms, now_ms, and read only `g_cfg.gpus`, `g_cfg.parts`,
-  `g_cfg.gfxclks`, `g_state` (never pass a `g_cfg` member to a function; no `swap` or `exchange`). Do not change what the fake returns for anything other tests assert
-  (for example the values `tests/ci/test_fake_gpu_not_available.py` expects to be N/A).
+  `g_cfg.gfxclks`, `g_state` (never pass a `g_cfg` member to a function; no `swap` or
+  `exchange`; no static locals). Do not change what the fake returns for anything other tests
+  assert (for example the values `tests/ci/test_fake_gpu_not_available.py` expects to be N/A).
 
 Profiler fields have no unit test; they are marked "not yet validated on hardware" in the PR.
 

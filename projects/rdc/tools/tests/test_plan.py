@@ -115,6 +115,11 @@ def test_truth_table_agent_path():
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["tidy"]) == (True, False, False, False)
     p = compute({"AUTO_PUBLISH": "false"})
     assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
+    # Another branch's tools against develop: held. A sandbox run against itself: not held.
+    p = compute({"GITHUB_REF_NAME": "users/a.b/feature"})
+    assert (p["run_agent"], p["publish"], p["pr_allowed"], p["held"]) == (True, True, False, True)
+    p = compute({"INPUT_BASE": "run-ref", "GITHUB_REF_NAME": "users/a.b/rdc-dme-sync-sandbox-jpeg"})
+    assert (p["pr_allowed"], p["held"]) == (True, False)
     p = compute(rep=report())
     assert (p["run_agent"], p["publish"], p["tidy"], p["drift"]) == (False, False, True, False)
     p = compute({"INPUT_DRY_RUN": "true"}, rep=report())

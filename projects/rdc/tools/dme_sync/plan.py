@@ -176,9 +176,7 @@ def compute(
             plan["handled"] = source["summary"]["handled"]
     elif inputs["metric_list"]:
         for m in inputs["metric_list"]:
-            if m not in dme_metrics and not (
-                m in removed or (m in mapped_rows and m not in dme_metrics)
-            ):
+            if m not in dme_metrics and m not in removed and m not in mapped_rows:
                 raise c.StepError(f"{m}: neither a DME metric nor a mapped row DME dropped")
         plan["handled"] = list(inputs["metric_list"])
         plan["other_drift"] = [n for n in names if n not in plan["handled"]]
@@ -193,7 +191,10 @@ def compute(
         plan["skip_reason"] = why if (why == "open_pr" or not inputs["force"]) else ""
     run_agent = bool(plan["handled"]) and not inputs["publish_run_id"] and not plan["skip_reason"]
     publish_from = bool(plan["publish_from"])
-    held = not inputs["auto_publish"]
+    # A run of a branch's own tools against develop never publishes by itself.
+    held = not inputs["auto_publish"] or (
+        inputs["base_ref"] == "develop" and inputs["ref_name"] != "develop"
+    )
     plan.update(
         run_agent=run_agent,
         held=held,

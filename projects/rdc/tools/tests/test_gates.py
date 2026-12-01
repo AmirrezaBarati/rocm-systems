@@ -63,6 +63,8 @@ def test_s2_restoration_passes_the_compile_and_test_gates(s2_cases, slug):
     assert set(res) == {"G4", "G7", "G10", "G11"}
     assert {k: v["errors"] for k, v in res.items() if not v["ok"]} == {}
     assert res["G10"]["notes"] == [] and not ctx.results.get("needs_validation")
+    # No gate skipped part of its work (a base that does not build, a probe that did not run).
+    assert {k: v["notes"] for k, v in res.items()} == {k: [] for k in res}
 
 
 def test_empty_change_fails(s2_cases, tmp_path):
@@ -78,6 +80,42 @@ def knobs(new: str) -> str:
 
 # (description, slug, file, mode, anchor, text, gate); mode: after | before | replace | append
 BAD = [
+    (
+        "a static counter in an existing case",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static unsigned calls = 0;\n      ++calls;\n",
+        "G1b",
+    ),
+    (
+        "thread_local in the fetcher",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      thread_local int seen = 0;\n      (void)seen;\n",
+        "G1b",
+    ),
+    (
+        "a static local in a fake member",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  static int calls = 0;\n  ++calls;\n",
+        "G1b",
+    ),
+    (
+        "a new fetcher function named like a call the base makes",
+        "energy",
+        FETCHER,
+        "before",
+        "static bool smi_not_available_from_u16(uint32_t v) {\n",
+        "static int strncpy(int x) { return x; }\n\n",
+        "G1b",
+    ),
     (
         "a second metric type lookup",
         "energy",
@@ -581,6 +619,10 @@ BAD += [
 ]
 # The reason each fixture must be rejected for (a substring of one of its G1b errors).
 EXPECT = {
+    "a static counter in an existing case": "no static locals",
+    "thread_local in the fetcher": "no 'thread_local'",
+    "a static local in a fake member": "no static locals",
+    "a new fetcher function named like a call the base makes": "may not take an amd-smi, rdc_ or existing name",
     "a second metric type lookup": "keeps exactly one _rdc_metric_type_lookup",
     "a decorator on rdc_field_t": "the class statement of rdc_field_t",
     "rdc_field_t gains a keyword": "the class statement of rdc_field_t",
@@ -679,6 +721,22 @@ NEW_MEMBER = (
 )
 GOOD = [
     (
+        "a static const local",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      static const int kScale = 1000;\n      (void)kScale;\n",
+    ),
+    (
+        "g_cfg read through a const reference",
+        "gfxtot",
+        FAKE,
+        "after",
+        IN_MEMBER,
+        "  for (const auto& g : g_cfg.gpus) (void)g;\n",
+    ),
+    (
         "fetcher static helper",
         "energy",
         FETCHER,
@@ -736,6 +794,55 @@ GOOD = [
         "  memset(info->reserved, 0, sizeof(info->reserved));\n",
     ),
     ("new fake member", "energy", FAKE, "after", AFTER_KFD, NEW_MEMBER),
+    (
+        "a ternary",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      const int64_t sign = gpu_index > 1 ? -1 : 1;\n      (void)sign;\n",
+    ),
+    (
+        "std::to_string",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      const std::string label = std::to_string(gpu_index);\n      (void)label;\n",
+    ),
+    (
+        "static_cast<double>",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      const double half = static_cast<double>(gpu_index) / 2.0;\n      (void)half;\n",
+    ),
+    (
+        "a local constexpr",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      constexpr int64_t kMicro = 1000000;\n      (void)kMicro;\n",
+    ),
+    (
+        "a lambda without captures",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      auto twice = [](int64_t v) { return v * 2; };\n      (void)twice(1);\n",
+    ),
+    (
+        "else if",
+        "energy",
+        FETCHER,
+        "after",
+        IN_FETCHER,
+        "      if (gpu_index == 0) {\n        energy_accumulator = 1;\n"
+        "      } else if (gpu_index == 1) {\n        energy_accumulator = 2;\n      }\n",
+    ),
 ]
 
 
@@ -755,6 +862,9 @@ def test_g1_rejects_files_outside_the_allowlist(s2_cases, tmp_path):
     p.write_text(p.read_text() + "// x\n")
     res = gates.validate(case.ctx(head=head))
     assert not res["G1"]["ok"] and list(res) == ["G1"]
+    assert errors(res, "G1") == [
+        "projects/rdc/rdc_libs/rdc/src/SmiUtils.cc: not one of the files the agent may edit"
+    ]
 
 
 def test_g2_rejects_vague_reasons_and_restyled_rows(s2_cases, tmp_path):
@@ -768,24 +878,29 @@ def test_g2_rejects_vague_reasons_and_restyled_rows(s2_cases, tmp_path):
             row.pop("rdc", None)
     m.write_text(c.dump_mapping(data))
     summary = {"metrics": [dict(case.agent["metrics"][0], decision="missing")], "notes": ""}
-    assert not gates.validate(case.ctx(head=head, summary=summary), only=("G2",))["G2"]["ok"]
+    res = gates.validate(case.ctx(head=head, summary=summary), only=("G2",))
+    assert any("the reason must say what was checked" in e for e in errors(res, "G2")), res
     m.write_text(json.dumps(data, indent=2))
-    assert not gates.validate(case.ctx(head=head), only=("G2",))["G2"]["ok"]
+    res = gates.validate(case.ctx(head=head), only=("G2",))
+    assert any("mapping must keep the file's style" in e for e in errors(res, "G2")), res
 
 
 @pytest.mark.parametrize(
-    "entry,ok",
+    "entry,why",
     [
         (
             "- Added the `RDC_FI_GPU_ENERGY` field, which reports the DME metric `GPU_ENERGY_CONSUMED`.",
-            True,
+            None,
         ),
-        ("- Added the `RDC_FI_GPU_ENERGY` field [link](x).", False),
-        ("- Added the `RDC_FI_GPU_ENERGY` field from amdsmi_get_energy_count.", False),
-        ("- Added the <b>RDC_FI_GPU_ENERGY</b> field.", False),
+        ("- Added the `RDC_FI_GPU_ENERGY` field [link](x).", "'[' ']' are not allowed"),
+        (
+            "- Added the `RDC_FI_GPU_ENERGY` field from amdsmi_get_energy_count.",
+            "no amd-smi or file names",
+        ),
+        ("- Added the <b>RDC_FI_GPU_ENERGY</b> field.", "'<' '>' are not allowed"),
     ],
 )
-def test_g8_changelog_rules(s2_cases, tmp_path, entry, ok):
+def test_g8_changelog_rules(s2_cases, tmp_path, entry, why):
     case = s2_cases("energy")
     head = case.fresh_head(tmp_path)
     cl = head / c.CHANGELOG
@@ -794,23 +909,30 @@ def test_g8_changelog_rules(s2_cases, tmp_path, entry, ok):
         "- Added the `RDC_FI_GPU_ENERGY` field, which reports the DME metric `GPU_ENERGY_CONSUMED`."
     )
     cl.write_text(text.replace(old, entry))
-    assert gates.validate(case.ctx(head=head), only=("G8",))["G8"]["ok"] is ok
+    res = gates.validate(case.ctx(head=head), only=("G8",))
+    if why is None:
+        assert res["G8"]["ok"], res["G8"]
+    else:
+        assert any(why in e for e in errors(res, "G8")), res["G8"]
 
 
 def test_g9_rejects_a_summary_that_disagrees_with_the_change(s2_cases):
     case = s2_cases("energy")
     bad = json.loads(json.dumps(case.agent))
     bad["metrics"][0]["rdc_field"] = "RDC_FI_GPU_OTHER"
-    assert not gates.validate(case.ctx(summary=bad), only=("G9",))["G9"]["ok"]
-    assert not gates.validate(case.ctx(summary={"metrics": []}), only=("G9",))["G9"]["ok"]
+    res = gates.validate(case.ctx(summary=bad), only=("G9",))
+    assert "GPU_ENERGY_CONSUMED: rdc_field differs from the mapping row" in errors(res, "G9")
+    res = gates.validate(case.ctx(summary={"metrics": []}), only=("G9",))
+    assert "GPU_ENERGY_CONSUMED: no decision in the final JSON" in errors(res, "G9")
 
 
 def test_g6_shared_readings_on_the_real_fake(s2_cases):
     fake = (s2_cases("energy").base / FAKE).read_text()
     members = gates.fake_members(fake)
     count = lambda name: sum(1 for body in members.values() if f"k{name}" in body)  # noqa: E731
-    assert count("TEMP_HOTSPOT_C") == 2
-    assert count("PCIE_BANDWIDTH_MBPS") == 2
+    # Readings two or more members share (a future member may share them too).
+    assert count("TEMP_HOTSPOT_C") >= 2
+    assert count("PCIE_BANDWIDTH_MBPS") >= 2
 
 
 def test_g6_rejects_a_wrong_enter_name(s2_cases, tmp_path):
@@ -819,7 +941,7 @@ def test_g6_rejects_a_wrong_enter_name(s2_cases, tmp_path):
     member = NEW_MEMBER.replace("enter(__func__", 'enter("amdsmi_get_power_info"')
     edit(head, FAKE, AFTER_KFD, AFTER_KFD + member)
     res = gates.validate(case.ctx(head=head), only=("G6",))
-    assert not res["G6"]["ok"]
+    assert any("enter's first argument must be __func__" in e for e in errors(res, "G6")), res
 
 
 @needs_build
@@ -882,7 +1004,7 @@ def test_g10_rejects_workflow_commands_in_the_test_output(s2_cases, tmp_path):
     head = case.fresh_head(tmp_path)
     edit(head, TEST, IN_TEST, IN_TEST + '    std::printf("%c%cwarning::x\\n", 58, 58);\n')
     res = gates.validate(case.ctx(head=head, run=True), only=("G10",))
-    assert not res["G10"]["ok"]
+    assert any("may not contain workflow commands" in e for e in errors(res, "G10")), res
 
 
 def test_diff_slides_a_new_function_off_the_previous_closing_brace():
@@ -984,7 +1106,10 @@ def test_reflow_pairs_only_inside_one_changed_block():
     # The early } closes f; only the re-indented inner } of the same block is a reflow.
     base = "void f() {\n  A;\n  if (c) {\n    X;\n  }\n  Y;\n}\n"
     head = "void f() {\n  A;\n}\nstatic void g() {\n  if (c) {\n    X;\n    }\n  Y;\n}\n"
-    assert gates.reflow_lines(base, head) == {7}
+    assert gates.reflow_lines(base, head) == set()  # a brace line never counts
+    rows = "  A,  //!< a\n  B,  //!< b\n"
+    realigned = "  A,    //!< a\n  NEW,  //!< n\n  B,    //!< b\n"
+    assert gates.reflow_lines(rows, realigned) == {1, 3}
 
 
 @needs_build
@@ -1000,7 +1125,7 @@ def test_g11_catches_an_existing_field_that_reads_differently(s2_cases, tmp_path
     res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
     assert not res["G11"]["ok"]
     assert any(
-        "existing field reads changed" in e and "RDC_FI_POWER_USAGE" in e
+        "reads of existing fields changed" in e and "RDC_FI_POWER_USAGE" in e
         for e in errors(res, "G11")
     ), res["G11"]
 
@@ -1026,7 +1151,64 @@ def test_g11_catches_a_fetcher_edit_inside_an_existing_case(s2_cases, tmp_path):
         "    case RDC_FI_POWER_USAGE: {\n      if (gpu_index == 1) return RDC_ST_NO_DATA;\n",
     )
     res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
-    assert any("RDC_FI_POWER_USAGE gpu 1" in e for e in errors(res, "G11")), res["G11"]
+    assert any(
+        "reads of existing fields changed" in e and "RDC_FI_POWER_USAGE" in e
+        for e in errors(res, "G11")
+    ), res["G11"]
+
+
+TOP_OF_FETCH = (
+    "  // Pass the full entity index, not info.device_index, so the flat/socket dispatch stays\n"
+)
+
+
+@needs_build
+@pytest.mark.parametrize(
+    "what,rel,anchor,new",
+    [
+        # Only the 8-GPU fake has a GPU 6.
+        (
+            "gpu 6",
+            FETCHER,
+            TOP_OF_FETCH,
+            "  if (gpu_index == 6 && field_id == RDC_FI_POWER_USAGE) return RDC_ST_NO_DATA;\n"
+            + TOP_OF_FETCH,
+        ),
+        # Entity 8 is one past the last GPU of the 8-GPU fake.
+        (
+            "past the end",
+            FETCHER,
+            TOP_OF_FETCH,
+            "  if (gpu_index == 8 && field_id == RDC_FI_POWER_USAGE) return RDC_ST_NO_DATA;\n"
+            + TOP_OF_FETCH,
+        ),
+        # Only bulk_fetch_smi_fields reads it this way.
+        (
+            "bulk only",
+            FETCHER,
+            "          value.field_value.value.l_int *= 1000000;\n",
+            "          value.field_value.value.l_int *= 1000001;\n",
+        ),
+    ],
+)
+def test_g11_catches_changes_only_some_reads_see(s2_cases, tmp_path, what, rel, anchor, new):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(head, rel, anchor, new)
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any(
+        "reads of existing fields changed" in e and "RDC_FI_POWER_USAGE" in e
+        for e in errors(res, "G11")
+    ), (what, res["G11"])
+
+
+@needs_build
+def test_g11_fails_when_the_probe_does_not_build_with_the_change(s2_cases, tmp_path):
+    case = s2_cases("energy")
+    head = case.fresh_head(tmp_path)
+    edit(head, FETCHER, IN_FETCHER, IN_FETCHER + "      this is not C++;\n")
+    res = gates.validate(case.ctx(head=head, run=True), only=("G11",))
+    assert any("the probe does not build on the head" in e for e in errors(res, "G11")), res
 
 
 class StubRunner:
@@ -1061,3 +1243,43 @@ def test_g10_rejects_a_test_that_passes_only_after_the_others(s2_cases):
     assert any("must pass on its own" in e for e in errors(res, "G10")), res["G10"]
     ctx.runner = StubRunner(full=ok_line, alone=ok_line, mutant=failed_line)
     assert gates.validate(ctx, only=("G10",))["G10"]["ok"]
+
+
+def test_read_changed_compares_counters_by_range():
+    stable = ("0", "0", "0", "42")
+    assert not gates.read_changed(stable, stable, stable)
+    assert gates.read_changed(stable, stable, ("0", "0", "0", "43"))
+    # A counter: base runs at 0 and 1500 ms read 100 and 1600; head at 700 ms must lie between.
+    b1, b2 = ("0", "0", "0", "100"), ("0", "0", "0", "1600")
+    assert not gates.read_changed(b1, b2, ("0", "0", "0", "800"))
+    assert gates.read_changed(b1, b2, ("0", "0", "0", "800000"))  # a unit scale
+    # A read whose status depends on timing may show either base run's status.
+    late = ("0", "2", "0", "-")
+    assert not gates.read_changed(b1, late, ("0", "2", "0", "-"))
+    assert gates.read_changed(b1, late, ("0", "5", "0", "-"))
+    assert gates.read_changed(stable, stable, None)
+
+
+def test_validate_does_not_run_code_that_g7_rejected(s2_cases, monkeypatch):
+    def fail(ctx):
+        return gates.Result(errors=["new code may not call fopen"])
+
+    def boom(ctx):
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr(gates, "g7_symbols", fail)
+    monkeypatch.setattr(gates, "g10_tests", boom)
+    monkeypatch.setattr(gates, "g11_existing", boom)
+    res = gates.validate(s2_cases("energy").ctx(), only=("G7", "G10", "G11"))
+    assert not res["G7"]["ok"]
+    assert res["G10"]["notes"] == res["G11"]["notes"] == ["not run: G4 or G7 failed"]
+
+
+def test_binding_lookup_keys_are_assigned_before_the_lookup():
+    base = "class rdc_field_t(c_int):\n    A = 1\n    _rdc_metric_type_lookup = {A: rdc_metric_type_t.GAUGE}\n"
+    head = (
+        "class rdc_field_t(c_int):\n    A = 1\n"
+        "    _rdc_metric_type_lookup = {A: rdc_metric_type_t.GAUGE, B: rdc_metric_type_t.GAUGE}\n    B = 2\n"
+    )
+    errs = gates.binding_rule(base, head, [])
+    assert "B: assign it before _rdc_metric_type_lookup" in errs

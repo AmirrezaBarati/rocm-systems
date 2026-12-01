@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -31,13 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dme_sync import common as c  # noqa: E402
 from dme_sync import gates, plan, publish  # noqa: E402
-
-
-def load_sync_check(path: Path):
-    spec = importlib.util.spec_from_file_location("dme_rdc_metric_sync_check", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def bool_arg(value: str) -> bool:
@@ -53,7 +45,7 @@ def cmd_resolve(args) -> int:
 
 
 def cmd_pr_check(args) -> int:
-    sync = load_sync_check(Path(args.sync_check))
+    sync = c.load_sync_check(Path(args.sync_check))
     head_root, base_root, dme = Path(args.head), Path(args.base), Path(args.dme)
     errors = plan.mapping_errors((head_root / c.MAPPING).read_text())
     reports = {}
@@ -97,7 +89,7 @@ def cmd_pr_check(args) -> int:
 def cmd_plan(args) -> int:
     inputs = plan.resolve(os.environ)
     report = json.loads(Path(args.report).read_text())
-    sync = load_sync_check(Path(args.sync_check))
+    sync = c.load_sync_check(Path(args.sync_check))
     dme_metrics = set(sync.parse_dme_metrics_from_go(Path(args.dme)))
     rows = gates.mapping_rows((Path(args.target) / c.MAPPING).read_text())
     state = (
@@ -260,7 +252,13 @@ def check_summary(summary: dict, plan_data: dict, agent_path: bool) -> None:
     sha16 = summary.get("patch_sha16")
     if sha16 is not None and not (isinstance(sha16, str) and c.SHA16_RE.fullmatch(sha16)):
         raise c.StepError("the summary's patch hash is malformed")
-    for d in summary.get("decisions") or []:
+    base_sha = summary.get("base_sha")
+    if base_sha is not None and not (isinstance(base_sha, str) and c.SHA40_RE.fullmatch(base_sha)):
+        raise c.StepError("the summary's base commit is malformed")
+    decisions = summary.get("decisions") or []
+    if not isinstance(decisions, list):
+        raise c.StepError("the summary's decisions are not a list")
+    for d in decisions:
         name = d.get("rdc_field") if isinstance(d, dict) else "?"
         if name is not None and not (isinstance(name, str) and c.FIELD_RE.fullmatch(name)):
             raise c.StepError("a decision names a malformed field")

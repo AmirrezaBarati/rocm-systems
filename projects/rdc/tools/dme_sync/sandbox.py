@@ -20,6 +20,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -200,22 +201,33 @@ TMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm")
 def remove_owned(uid: int, roots: tuple[str, ...] = TMP_ROOTS) -> None:
     """Deletes what uid left in the shared temporary directories, so no step sees the files of
     the one before (the caller made sure no process of uid is left)."""
-    for root in roots:
+
+    def owned(root: str) -> list[os.DirEntry]:
         try:
             entries = list(os.scandir(root))
         except OSError:
-            continue
+            return []
+        out = []
         for e in entries:
             try:
-                st = e.stat(follow_symlinks=False)
-                if st.st_uid != uid:
-                    continue
-                if stat.S_ISDIR(st.st_mode):
+                if e.stat(follow_symlinks=False).st_uid == uid:
+                    out.append(e)
+            except FileNotFoundError:
+                continue  # gone already; any other error propagates (fails closed)
+        return out
+
+    for root in roots:
+        for e in owned(root):
+            try:
+                if e.is_dir(follow_symlinks=False):
                     shutil.rmtree(e.path)
                 else:
                     os.unlink(e.path)
-            except OSError:
+            except Exception:  # noqa: BLE001 - checked below
                 pass
+        left = owned(root)
+        if left:
+            raise c.StepError(f"{len(left)} entries of uid {uid} survive the cleanup of {root}")
 
 
 def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> list[str]:
@@ -233,10 +245,10 @@ def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> lis
                 st = os.lstat(path)
             except OSError:
                 continue
-            if stat.S_ISLNK(st.st_mode):
-                continue
             if st.st_uid in uids:
                 problems.append(f"{path} belongs to a confined user")
+            elif stat.S_ISLNK(st.st_mode):
+                continue
             elif st.st_mode & stat.S_IWOTH and not (
                 stat.S_ISDIR(st.st_mode) and st.st_mode & stat.S_ISVTX
             ):
@@ -244,6 +256,20 @@ def loose_entries(roots: list[str], uids: set[int], limit: int = 300_000) -> lis
             if len(problems) >= 5:
                 return problems
     return problems
+
+
+def sticky_problems(roots: tuple[str, ...]) -> list[str]:
+    """A shared directory everyone may write must be sticky, or users could delete each other's
+    files (remove_owned relies on it)."""
+    out = []
+    for root in roots:
+        try:
+            st = os.lstat(root)
+        except OSError:
+            continue
+        if st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
+            out.append(f"{root} is writable by everyone but not sticky")
+    return out
 
 
 def kill_user(uid: int, wait: float = 5.0) -> None:
@@ -422,10 +448,13 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
     ]
     # Not the workspace: it holds what other jobs left, and this job's checkouts are deleted once
     # copied into the run directory (the probe still checks that its top is not writable).
+    # Of the actions cache (every action any job on this runner used), only the ones this job
+    # runs; its top directory gets the write probe.
+    actions = "/__w/_actions"
     roots += [
         p
         for p in (
-            "/__w/_actions",
+            *(f"{actions}/actions/{a}" for a in ("checkout", "setup-node", "upload-artifact")),
             "/__e",
             "/github/home",
             "/github/workflow",
@@ -441,9 +470,18 @@ def self_test(proxy_pid: int, token_file: Path, state_dir: Path, run_dir: Path) 
         install = os.path.dirname(os.path.dirname(os.path.realpath(node)))
         if any(install.startswith(p.rstrip("/") + "/") for p in cache):
             roots.append(install)
+        else:
+            problems.append(f"node is not from the tool cache: {install}")
     roots = sorted(set(roots))
-    trusted += roots + sorted(set(cache))
+    # What later root steps run programs and modules from: PATH and Python's path.
+    run_from = [
+        p for p in os.environ.get("PATH", "").split(":") + sys.path if p and os.path.isdir(p)
+    ]
+    trusted += roots + sorted(set(cache)) + sorted(set(run_from))
+    if os.path.isdir(actions):
+        trusted.append(actions)
     problems += loose_entries(roots, set(USERS.values()))
+    problems += sticky_problems(TMP_ROOTS)
     for name, uid in USERS.items():
         rc, out, _ = run_as(
             uid,

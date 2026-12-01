@@ -236,7 +236,8 @@ def _edit(root: Path, rel: str, old: str, new: str) -> None:
     text = p.read_text()
     if text.count(old) != 1:
         raise AssertionError(
-            f"{rel}: expected one occurrence of {old[:60]!r}, found {text.count(old)}"
+            f"{rel}: expected one occurrence of {old[:60]!r}, found {text.count(old)}; "
+            "if develop changed this file, update the anchor in tests/s2.py"
         )
     p.write_text(text.replace(old, new))
 
@@ -246,7 +247,10 @@ def _drop_line(root: Path, rel: str, pattern: str) -> None:
     lines = p.read_text().split("\n")
     hits = [i for i, ln in enumerate(lines) if re.search(pattern, ln)]
     if len(hits) != 1:
-        raise AssertionError(f"{rel}: expected one line matching {pattern}, found {len(hits)}")
+        raise AssertionError(
+            f"{rel}: expected one line matching {pattern}, found {len(hits)}; "
+            "if develop changed this file, update tests/s2.py"
+        )
     del lines[hits[0]]
     p.write_text("\n".join(lines))
 

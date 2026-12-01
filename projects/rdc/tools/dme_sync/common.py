@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 RDC = "projects/rdc"
@@ -82,7 +82,7 @@ PERMITTED_BLOCKS = (
 
 # Text the PR and issue may carry from the agent: sanitize() keeps only these.
 NEUTRAL_RE = re.compile(r"[^A-Za-z0-9 _.,:;()/=+-]")
-REASON_CHARS = re.compile(r"^[A-Za-z0-9 _.,:;()/%+-]*$")
+REASON_CHARS = re.compile(r"^[A-Za-z0-9 _.,:;()/%+'*=-]*$")
 CHANGELOG_CHARS = re.compile(r"^[A-Za-z0-9 _.,:;()/%+'*`-]*$")
 
 SECRET_NAME = "LSTT_GITHUB_AGENTS"
@@ -110,7 +110,7 @@ _OUTPUT_RES = {
     "publish_from_artifact_id": re.compile(r"^([0-9]{1,20})?$"),
     "plan_artifact_name": re.compile(r"^dme-sync-plan-[0-9]{1,20}-[0-9]{1,4}$"),
     "outcome": re.compile(
-        r"^(pr|held|all_missing|gates_failed|gateway_error|sandbox_error|agent_failed|skipped|no_change)$"
+        r"^(pr|held|all_missing|gates_failed|gateway_error|sandbox_error|agent_failed|skipped)$"
     ),
     "artifact_name": re.compile(r"^rdc-dme-sync-[0-9]{1,20}-[0-9]{1,4}-([0-9a-f]{16}|nopatch)$"),
     "artifact_dir": re.compile(r"^/[A-Za-z0-9_./-]{1,200}$"),
@@ -247,21 +247,8 @@ def read_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def run(
-    cmd: list[str],
-    cwd: Path | None = None,
-    timeout: int = 120,
-    env: dict | None = None,
-    check: bool = False,
-) -> subprocess.CompletedProcess:
-    """Runs a trusted command as the current user and captures its output."""
-    proc = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env, check=False
-    )
-    if check and proc.returncode != 0:
-        raise StepError(f"{Path(cmd[0]).name} failed ({proc.returncode})")
-    return proc
-
-
-def env_flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() == "true"
+def load_sync_check(path: Path):
+    spec = importlib.util.spec_from_file_location("dme_rdc_metric_sync_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

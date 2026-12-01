@@ -360,6 +360,45 @@ def test_source_run_checks(fake_gh, monkeypatch, tmp_path):
     assert not res["ok"] and "no artifact" in res["why"]
 
 
+def test_same_trusted_trees_compares_the_tools_and_the_workflow(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+
+    def g(cwd, *args):
+        out = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@x", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return out.stdout.strip()
+
+    def commit(files, msg):
+        for rel, text in files.items():
+            (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+            (origin / rel).write_text(text)
+        g(origin, "add", "-A")
+        g(origin, "commit", "-q", "-m", msg)
+        return g(origin, "rev-parse", "HEAD")
+
+    g(origin, "init", "-q", "-b", "main")
+    g(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    g(origin, "config", "uploadpack.allowFilter", "true")
+    # Every trusted path exists (a missing one never matches); tools is a directory.
+    trusted = {(t + "/x.py" if t.endswith("/tools") else t): "1\n" for t in plan.TRUSTED_PATHS}
+    a = commit({**trusted, "projects/rdc/README.md": "a\n"}, "a")
+    b = commit({"projects/rdc/tools/x.py": "2\n"}, "b")
+    c_ = commit({"projects/rdc/README.md": "c\n"}, "c")
+    root = tmp_path / "root"
+    g(tmp_path, "clone", "-q", "--depth=1", f"file://{origin}", "root")
+    assert plan.same_trusted_trees(root, c_, c_)
+    # b differs from c only outside the trusted paths; a has other tools.
+    assert plan.same_trusted_trees(root, b, c_)
+    assert not plan.same_trusted_trees(root, a, c_)
+    assert not plan.same_trusted_trees(root, "f" * 40, c_)
+
+
 def test_source_run_takes_the_newest_attempt_and_checks_its_summary(fake_gh, monkeypatch, tmp_path):
     import io
     import zipfile
@@ -515,3 +554,14 @@ def test_pr_body_names_both_bases_when_the_base_moved():
     assert f"on base {SHA[:12]}" in body and f"applies it to {'f' * 12}" in body
     same = publish.pr_body(dict(summary, base_sha="f" * 40), plan_data, "u", None, "123")
     assert "applies it to" not in same
+
+
+def test_check_summary_refuses_a_malformed_base_or_decision_list():
+    import dme_rdc_sync_agent as cli
+
+    plan_data = {"handled": ["GPU_A"], "base_ref": "develop", "base_sha": SHA}
+    good = {"handled": ["GPU_A"], "base_ref": "develop", "drift16": c.drift16(["GPU_A"])}
+    with pytest.raises(c.StepError, match="base commit"):
+        cli.check_summary(dict(good, base_sha="HEAD"), plan_data, False)
+    with pytest.raises(c.StepError, match="not a list"):
+        cli.check_summary(dict(good, decisions={"a": 1}), plan_data, False)

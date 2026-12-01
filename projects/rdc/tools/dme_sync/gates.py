@@ -251,17 +251,21 @@ def collapse(line: str) -> str:
 
 
 def reflow_lines(base: str, head: str) -> set[int]:
-    """Head lines that only re-indent a removed line of the same changed block."""
+    """Head lines that only re-indent a removed line of the same changed block, matched in order.
+    A line with a brace or a semicolon never counts: the format step reformats only the agent's
+    lines, so re-indented code is the agent's to justify."""
     a, b = base.split("\n"), head.split("\n")
     out: set[int] = set()
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if tag != "replace":
             continue
-        pool = collections.Counter(collapse(a[i]) for i in range(i1, i2))
-        for j in range(j1, j2):
-            if pool[collapse(b[j])] > 0:
-                pool[collapse(b[j])] -= 1
-                out.add(j + 1)
+        old = [collapse(x) for x in a[i1:i2]]
+        new = [collapse(x) for x in b[j1:j2]]
+        inner = difflib.SequenceMatcher(None, old, new, autojunk=False)
+        for blk in inner.get_matching_blocks():
+            for n in range(blk.size):
+                if not re.search(r"[{};]", new[blk.b + n]):
+                    out.add(j1 + blk.b + n + 1)
     return out
 
 
@@ -624,7 +628,7 @@ def row_rule(added, reflow, pattern, what, desc: bool = False) -> list[str]:
             errs.append(f"{ln}: only {what} or comments may be added")
         elif desc and not c.REASON_CHARS.match(m.group(2)):
             errs.append(
-                f"{ln}: the description may use only letters, digits, spaces and _.,:;()/%+-"
+                f"{ln}: the description may use only letters, digits, spaces and _.,:;()/%+'*=-"
             )
     return errs
 
@@ -775,10 +779,16 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
         if prev is not None and prev.text in ("&", "++", "--"):
             return False
         if prev is not None and prev.text in ("=", ":", "{", "("):
-            # auto& g = g_cfg...; for (auto& g : g_cfg...): a reference or pointer to change it
+            # auto& g = g_cfg...; for (auto& g : g_cfg...): a reference or pointer to change it.
+            # A const reference only reads.
             back = [x for x in tokens[max(0, k - 12) : k] if x.kind != "comment"][-4:-1]
             if any(x.text in ("&", "&&", "*") for x in back):
-                return False
+                decl, j = [], k - 1
+                while j >= 0 and tokens[j].text not in (";", "{", "}", "(") and len(decl) < 16:
+                    decl.append(tokens[j].text)
+                    j -= 1
+                if "const" not in decl or "*" in decl or "&&" in decl:
+                    return False
         if len(seq) < 3 or seq[0].text != "." or seq[1].text not in G_CFG_READS:
             return False
         after = seq[2]
@@ -823,6 +833,7 @@ def fake_rule(ctx: Ctx, base: str, tokens, lines: set[int]) -> list[str]:
     for k in ks:
         if tokens[k].kind == "id" and tokens[k].text in ("swap", "exchange"):
             errs.append(f"{tokens[k].line}: no swap/exchange in the fake")
+    errs += state_errors(tokens, ks)
     _check_names(tokens, ks, deny, SAFE_FAKE_CALLS, errs, extra=gcfg)
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
 
@@ -972,7 +983,8 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
     errs: list[str] = []
     btoks = cxx.tokenize(base)
     base_items = {(it.kind, it.name) for it in _all_items(btoks)}
-    base_names = {name for _, name in base_items}
+    # Any name the base defines or uses: a new function by that name could take over a call.
+    base_names = {name for _, name in base_items} | {t.text for t in btoks if t.kind == "id"}
 
     def walk(level: list[cxx.Item], anonymous: bool, k: int) -> str | None:
         it = cxx.item_at(level, k)
@@ -1003,13 +1015,31 @@ def fetcher_rule(base: str, tokens, lines: set[int]) -> list[str]:
         return "unexpected code"
 
     top = cxx.items(tokens, 0, len(tokens))
-    for k in added_tokens(tokens, lines):
-        if tokens[k].kind == "comment":
-            continue
+    ks = [k for k in added_tokens(tokens, lines) if tokens[k].kind != "comment"]
+    for k in ks:
         why = walk(top, False, k)
         if why:
             errs.append(f"{tokens[k].line}: {why}")
+    errs += state_errors(tokens, ks)
     return sorted(set(errs), key=lambda e: int(e.split(":")[0]))
+
+
+def state_errors(tokens: list[cxx.Token], ks: list[int]) -> list[str]:
+    """New code may not keep state between calls (a local static counter can change a field
+    after many reads, beyond what any test or probe sees)."""
+    bodies = [it.body for it in _all_items(tokens) if it.kind == "function" and it.body]
+    errs = []
+    for k in ks:
+        t = tokens[k]
+        if t.kind != "id":
+            continue
+        if t.text in ("thread_local", "mutable", "volatile") or t.text.startswith("atomic"):
+            errs.append(f"{t.line}: no '{t.text}': new code may not keep state between calls")
+        elif t.text == "static" and any(b0 < k < b1 for b0, b1 in bodies):
+            _, nxt = _sig_neighbors(tokens, k)
+            if nxt is None or nxt.text not in ("const", "constexpr"):
+                errs.append(f"{t.line}: no static locals (use static const or constexpr)")
+    return errs
 
 
 def binding_rule(base: str, head: str, added) -> list[str]:
@@ -1078,6 +1108,19 @@ def binding_rule(base: str, head: str, added) -> list[str]:
                 errs.append(f"line {st.lineno}: only `NAME = <int>` may be added to rdc_field_t")
     blook = next((s for s in bclass.body if _is_lookup(s)), None)
     hlook = next((s for s in hclass.body if _is_lookup(s)), None)
+    if hlook is not None:
+        # Class bodies run in order: a lookup key assigned after the lookup is a NameError.
+        at = hclass.body.index(hlook)
+        later = {
+            st.targets[0].id
+            for st in hclass.body[at + 1 :]
+            if isinstance(st, ast.Assign)
+            and len(st.targets) == 1
+            and isinstance(st.targets[0], ast.Name)
+        }
+        for key in hlook.value.keys:
+            if isinstance(key, ast.Name) and key.id in later:
+                errs.append(f"{key.id}: assign it before _rdc_metric_type_lookup")
     if (blook is None) != (hlook is None):
         errs.append("_rdc_metric_type_lookup may not be added or removed")
     elif blook is not None:
@@ -1215,7 +1258,7 @@ def row_rule_errors(row: dict) -> list[str]:
             not isinstance(value, str) or len(value) > 200 or not c.REASON_CHARS.match(value)
         ):
             errs.append(
-                f"{key} may use only letters, digits, spaces and _.,:;()/%+- (200 characters)"
+                f"{key} may use only letters, digits, spaces and _.,:;()/%+'*=- (200 characters)"
             )
     return errs
 
@@ -1573,8 +1616,18 @@ def g7_symbols(ctx: Ctx) -> Result:
         r.notes.append("G7 skipped (no runner)")
         return r
     changed = set(ctx.changed())
+    # Only a TU whose source changed can gain a call: rdc.h, rdc_field.data and fake_values.inc
+    # may only gain rows (G1b), which are data.
+    feeds = {"fake": (c.FAKE_VALUES,), "test": (c.FAKE_VALUES,), "fields": (c.FIELD_DATA,)}
+    tus = {
+        tu: rel
+        for tu, rel in G7_TUS.items()
+        if rel in changed or any(f in changed for f in feeds.get(tu, ()))
+    }
+    if not tus:
+        return r
     objs = ctx.runner.compile_objects(
-        G7_TUS
+        tus
     )  # {tu: {"base": info|None, "head": info|None, "log": str}}
     for tu, info in objs.items():
         base, head = info.get("base"), info.get("head")
@@ -1859,68 +1912,78 @@ def g10_tests(ctx: Ctx) -> Result:
 # ---------------------------------------------------------------------------
 PROBE_TEST = r"""
 // Added by the DME sync gates (G11), never by the agent: reads every existing field.
-void dmesync_print(const char* how, uint32_t gpu, const char* name, int st, const rdc_field_value& v) {
-  const bool ok = st == RDC_ST_OK && v.status == 0;
-  char val[2 * RDC_MAX_STR_LENGTH + 3] = "-";
-  if (ok && v.type == INTEGER) {
+void dmesync_print(const char* how, uint32_t entity, const char* name, int st, const rdc_field_value& v) {
+  char val[160];
+  if (v.type == INTEGER) {
     snprintf(val, sizeof(val), "%lld", static_cast<long long>(v.value.l_int));
-  } else if (ok && v.type == DOUBLE) {
+  } else if (v.type == DOUBLE) {
     snprintf(val, sizeof(val), "%.17g", v.value.dbl);
-  } else if (ok) {
+  } else {
     const size_t len = strnlen(v.value.str, RDC_MAX_STR_LENGTH);
-    snprintf(val, sizeof(val), "x");
-    for (size_t j = 0; j < len; ++j) {
-      snprintf(val + 1 + 2 * j, 3, "%02x", static_cast<unsigned>(static_cast<unsigned char>(v.value.str[j])));
+    int at = snprintf(val, sizeof(val), "x%zu:", len);
+    for (size_t j = 0; j < len && j < 64; ++j) {
+      at += snprintf(val + at, sizeof(val) - at, "%02x", static_cast<unsigned>(static_cast<unsigned char>(v.value.str[j])));
     }
   }
-  printf("DMESYNC %s %u %s %d %d %d %s\n", how, gpu, name, st, v.status, ok ? static_cast<int>(v.type) : -1, val);
+  printf("DMESYNC %s %u %s %d %d %d %s\n", how, entity, name, st, v.status, static_cast<int>(v.type), val);
 }
 
 TEST(DmeSyncProbe, ExistingFields) {
   static const rdc_field_t kFields[] = {@FIELDS@};
   static const char* const kNames[] = {@NAMES@};
+  const size_t n = sizeof(kFields) / sizeof(kFields[0]);
   const char* delay = getenv("DMESYNC_DELAY_MS");
   if (delay != nullptr) usleep(static_cast<useconds_t>(atoi(delay)) * 1000);
-  // The default fake (4 GPUs) and one with 8, each also read at one index past the last GPU.
-  const std::pair<const char*, uint32_t> configs[] = {{"4", 5}, {"8", 9}};
-  for (const auto& config : configs) {
-    const uint32_t gpus = config.second;
-    const std::string tag = std::string("G") + config.first;
-    with_fake({{"RDC_FAKE_GPUS", config.first}}, [&](RdcMetricFetcherImpl& fetcher) {
-      const size_t n = sizeof(kFields) / sizeof(kFields[0]);
+  // Fakes: 4 GPUs, 8 GPUs, 2 GPUs of 4 partitions, and 4 GPUs whose GPU metrics fail. Each is
+  // also read one entity past its last one.
+  struct Config {
+    const char* tag;
+    Knobs knobs;
+    std::vector<uint32_t> entities;
+  };
+  std::vector<Config> configs = {
+      {"G4", {{"RDC_FAKE_GPUS", "4"}}, {0, 1, 2, 3, 4}},
+      {"G8", {{"RDC_FAKE_GPUS", "8"}}, {0, 1, 2, 3, 4, 5, 6, 7, 8}},
+      {"P4", {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_PARTITIONS", "4"}}, {0, 1, 2}},
+      {"MF", {{"RDC_FAKE_GPUS", "4"}, {"RDC_FAKE_FAIL", "amdsmi_get_gpu_metrics_info"}}, {0, 1, 2, 3, 4}},
+  };
+  for (uint32_t gpu = 0; gpu < 2; ++gpu) {
+    for (uint32_t inst = 0; inst < 5; ++inst) configs[2].entities.push_back(partition(gpu, inst));
+  }
+  for (const Config& config : configs) {
+    with_fake(config.knobs, [&](RdcMetricFetcherImpl& fetcher) {
       std::vector<rdc_gpu_field_t> bulk;
-      // Two passes: the first starts the asynchronous reads (PCIe throughput, ...), the second
-      // prints what every field answers once they are done.
+      // Pass 0 reads into dirty values and starts the asynchronous reads (PCIe throughput, ...);
+      // pass 1 reads into zeroed values once those are done. Both are compared.
       for (int pass = 0; pass < 2; ++pass) {
-        if (pass == 1) usleep(200 * 1000);
-        for (uint32_t gpu = 0; gpu < gpus; ++gpu) {
+        if (pass == 1) usleep(300 * 1000);
+        const std::string how = std::string(pass == 0 ? "P0" : "P1") + config.tag + "ONE";
+        for (uint32_t entity : config.entities) {
           for (size_t i = 0; i < n; ++i) {
-            rdc_field_value v;
-            memset(&v, 0, sizeof(v));
-            const rdc_status_t st = fetcher.fetch_smi_field(gpu, kFields[i], &v);
-            if (pass == 1) {
-              dmesync_print((tag + "ONE").c_str(), gpu, kNames[i], st, v);
-              bulk.push_back({gpu, kFields[i]});
-            }
+            rdc_field_value v = dirty_value();
+            if (pass == 1) memset(&v, 0, sizeof(v));
+            const rdc_status_t st = fetcher.fetch_smi_field(entity, kFields[i], &v);
+            dmesync_print(how.c_str(), entity, kNames[i], st, v);
+            if (pass == 1) bulk.push_back({entity, kFields[i]});
           }
         }
       }
       std::vector<rdc_gpu_field_value_t> out;
       const rdc_status_t st = fetcher.bulk_fetch_smi_fields(bulk.data(), static_cast<uint32_t>(bulk.size()), out);
-      printf("DMESYNC %sBULKSTATUS 0 - %d 0 -1 %zu\n", tag.c_str(), static_cast<int>(st), out.size());
+      printf("DMESYNC %sBULKSTATUS 0 - %d 0 -1 %zu\n", config.tag, static_cast<int>(st), out.size());
       for (size_t j = 0; j < out.size(); ++j) {
         const char* name = "?";
         for (size_t i = 0; i < n; ++i) {
           if (kFields[i] == out[j].field_value.field_id) name = kNames[i];
         }
-        const std::string how = tag + "BULK" + std::to_string(j);
+        const std::string how = std::string(config.tag) + "BULK" + std::to_string(j);
         dmesync_print(how.c_str(), out[j].gpu_index, name, RDC_ST_OK, out[j].field_value);
       }
     });
   }
 }
 """
-PROBE_ROW = re.compile(r"^DMESYNC (\S+) (\S+) (\S+) (-?\d+) (-?\d+) (-?\d+) (\S+)$", re.MULTILINE)
+PROBE_ROW = re.compile(r"^DMESYNC (\S+) (\d+) (\S+) (-?\d+) (-?\d+) (-?\d+) (\S+)$", re.MULTILINE)
 
 
 def probe_test(names: list[str]) -> str:
@@ -1933,6 +1996,52 @@ def probe_rows(log: str) -> dict[tuple[str, str, str], tuple[str, str, str, str]
     return {(m[1], m[3], m[2]): (m[4], m[5], m[6], m[7]) for m in PROBE_ROW.finditer(log)}
 
 
+def _number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def read_changed(before: tuple, before2: tuple | None, after: tuple | None) -> bool:
+    """Whether a read differs from the base. base1 starts at 0 ms, head at 700 ms and base2 at
+    1500 ms: a read equal in both base runs must be equal in head; one that differs (it depends
+    on time) must show one of the base runs' statuses and, if it is a number, lie between them."""
+    if after is None or before2 is None:
+        return True
+    if before == before2:
+        return after != before
+    if after[:3] not in (before[:3], before2[:3]):
+        return True
+    lo, hi, mid = _number(before[3]), _number(before2[3]), _number(after[3])
+    if before[:3] == before2[:3] and None not in (lo, hi, mid) and before[2] in ("0", "1"):
+        lo, hi = min(lo, hi), max(lo, hi)
+        slack = 0.1 * (hi - lo) + 2
+        return not (lo - slack <= mid <= hi + slack)
+    return False
+
+
+def _probe_diffs(res: dict) -> tuple[list[tuple], str]:
+    """(changed keys, problem) for one probe run; a problem means nothing could be compared."""
+    if not res.get("built"):
+        side = res.get("side", "?")
+        return [], f"the probe does not build on the {side}: " + first_errors(res.get("log", ""))
+    rows = {k: probe_rows(res[k]["log"]) for k in ("base1", "base2", "head")}
+    for k in ("base1", "base2"):
+        if res[k]["rc"] != 0 or res[k]["timed_out"] or not rows[k]:
+            return [], f"the probe did not run on the base ({k})"
+    if set(rows["base1"]) != set(rows["base2"]):
+        return [], "the two base runs of the probe read different fields"
+    if res["head"]["timed_out"] or res["head"]["rc"] != 0 or not rows["head"]:
+        return [], "the probe fails with the change: " + tail_failures(res["head"]["log"])
+    changed = [
+        key
+        for key, before in sorted(rows["base1"].items())
+        if read_changed(before, rows["base2"].get(key), rows["head"].get(key))
+    ]
+    return changed, ""
+
+
 def g11_existing(ctx: Ctx) -> Result:
     """Every existing field reads the same on the fake GPUs with the change as without it."""
     r = Result()
@@ -1942,39 +2051,25 @@ def g11_existing(ctx: Ctx) -> Result:
     if not {c.FETCHER, c.FAKE, c.FAKE_VALUES} & set(ctx.changed()):
         return r
     names = [n for n, _ in enum_entries(ctx.text("base", c.HEADER) or "")]
-    res = ctx.runner.field_probe(probe_test(names))
-    if not res.get("built"):
-        if res.get("side") == "base":
-            r.notes.append("G11: the probe does not build on the base, so nothing was compared")
-            return r
-        r.errors.append(
-            "the existing-field probe does not build with the change: "
-            + first_errors(res.get("log", ""))
+    probe = probe_test(names)
+    changed, problem = _probe_diffs(ctx.runner.field_probe(probe))
+    if changed or problem:
+        # Once more: only what both runs show counts (async reads can be late on a busy runner).
+        again, problem2 = _probe_diffs(ctx.runner.field_probe(probe))
+        changed = (
+            sorted(set(changed) & set(again)) if not (problem or problem2) else changed or again
         )
+        problem = problem and problem2
+    if problem:
+        r.errors.append("G11 could not compare the existing fields: " + c.sanitize(problem, 400))
         return r
-    rows = {k: probe_rows(res[k]["log"]) for k in ("base1", "head", "base2")}
-    if res["base1"]["rc"] != 0 or not rows["base1"]:
-        r.notes.append("G11: the probe did not run on the base, so nothing was compared")
-        return r
-    if res["head"]["rc"] != 0 or res["head"]["timed_out"] or not rows["head"]:
+    if changed:
+        fields = sorted({name for _, name, _ in changed})
         r.errors.append(
-            "the existing-field probe fails with the change: " + tail_failures(res["head"]["log"])
-        )
-        return r
-    diffs = []
-    for key, before in sorted(rows["base1"].items()):
-        after = rows["head"].get(key)
-        # A value that differs between the two base runs depends on time: compare its status only.
-        stable = rows["base2"].get(key) == before
-        if after is None or (after != before if stable else after[:3] != before[:3]):
-            how, name, gpu = key
-            diffs.append(
-                f"{name} gpu {gpu} ({how.lower()}): {' '.join(before)} -> {' '.join(after or ('missing',))}"
-            )
-    if diffs:
-        r.errors.append(
-            f"{len(diffs)} existing field reads changed (status, AMD SMI status, type, value): "
-            + c.sanitize("; ".join(diffs[:4]), 600)
+            f"{len(changed)} reads of existing fields changed, in "
+            + ", ".join(fields[:8])
+            + (" and others" if len(fields) > 8 else "")
+            + ": change nothing an existing field reads"
         )
     return r
 
@@ -2033,6 +2128,10 @@ def validate(
             continue
         if name in EXECUTING and any(not out[s]["ok"] for s in STATIC if s in out):
             out[name] = {"ok": True, "errors": [], "notes": ["not run: the static checks failed"]}
+            continue
+        if name in ("G10", "G11") and any(not out[s]["ok"] for s in ("G4", "G7") if s in out):
+            # G7 found a call the content rules missed: do not run that code.
+            out[name] = {"ok": True, "errors": [], "notes": ["not run: G4 or G7 failed"]}
             continue
         try:
             res = fn()

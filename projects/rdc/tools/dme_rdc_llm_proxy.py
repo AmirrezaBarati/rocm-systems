@@ -262,7 +262,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # Strict UTF-8 first: json.loads would also take UTF-16 or UTF-32 bytes.
             model = json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicates).get("model")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             return self._deny(400, "body")
         if (
             not isinstance(model, str)
@@ -271,6 +271,14 @@ class Handler(BaseHTTPRequestHandler):
         ):
             shown = re.sub(r"[^A-Za-z0-9._-]", "?", str(model))[:64]
             return self._deny(403, f"model {shown}")
+        seen: set[str] = set()
+        for name, value in self.headers.items():
+            low = name.lower()
+            if low in FORWARDED or low.startswith("x-stainless-"):
+                # A folded or repeated header could reach the gateway differently than checked here.
+                if "\r" in value or "\n" in value or low in seen:
+                    return self._deny(400, "header")
+                seen.add(low)
         why = self.server.take(token, len(body))
         if why:
             return self._deny(429, why)
@@ -286,8 +294,6 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in self.headers.items():
             low = name.lower()
             if low in FORWARDED or low.startswith("x-stainless-"):
-                if "\r" in value or "\n" in value or low in {h.lower() for h in headers}:
-                    return self._reply(400, "bad header")
                 headers[name] = value
         headers[KEY_HEADER] = self.server.key
         headers["Content-Length"] = str(len(body))
@@ -304,6 +310,10 @@ class Handler(BaseHTTPRequestHandler):
             if 300 <= resp.status < 400:
                 self.server.count("status", str(resp.status))
                 return self._reply(502, "upstream redirect")
+            if (resp.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
+                # The key could not be found in compressed bytes.
+                self.server.count("status", "encoded")
+                return self._reply(502, "upstream sent an encoded body")
             streaming = "text/event-stream" in (resp.getheader("Content-Type") or "")
             if resp.status >= 400 and not streaming:
                 data = resp.read(MAX_RESPONSE + 1)[:MAX_RESPONSE]
@@ -323,9 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             sent = 0
             key = self.server.key.encode()
-            # The key is redacted in every response; the last len(key) - 1 bytes wait for the
-            # next chunk, so a key split across two chunks is redacted too.
-            keep = len(key) - 1
+            # The key is redacted in every response. A tail that could be the start of the key
+            # waits for the next chunk, so a key split across two chunks is redacted too.
             carry = b""
             try:
                 while sent < MAX_RESPONSE:
@@ -334,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     sent += len(chunk)
                     buf = (carry + chunk).replace(key, b"[redacted]")
-                    cut = max(0, len(buf) - keep)
+                    cut = len(buf) - _key_prefix_tail(buf, key)
                     out, carry = buf[:cut], buf[cut:]
                     if out:
                         self.wfile.write(b"%x\r\n%s\r\n" % (len(out), out))
@@ -369,6 +378,14 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             out.append((name, value))
         return out
+
+
+def _key_prefix_tail(buf: bytes, key: bytes) -> int:
+    """Length of the longest end of buf that is a proper start of key."""
+    for n in range(min(len(key) - 1, len(buf)), 0, -1):
+        if buf.endswith(key[:n]):
+            return n
+    return 0
 
 
 def _harden() -> None:
