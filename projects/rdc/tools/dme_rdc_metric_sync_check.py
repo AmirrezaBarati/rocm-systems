@@ -102,8 +102,12 @@ def run_check(
     # metrics DME has dropped (renamed or removed)
     unmapped = []
     removed = []
-    if dme_path and dme_path.exists():
-        dme_metrics = parse_dme_metrics_from_go(dme_path)
+    if dme_path is not None:
+        dme_metrics = parse_dme_metrics_from_go(dme_path) if dme_path.exists() else set()
+        if not dme_metrics:
+            # Every mapped row would look removed: report an error, not drift.
+            print(f"ERROR: found no DME metrics under {dme_path}", file=sys.stderr)
+            return 2
         for metric in sorted(dme_metrics):
             if metric not in mapped_dme:
                 unmapped.append(metric)
@@ -145,7 +149,7 @@ def run_check(
             print(f"  {m}")
 
     if removed:
-        print(f"\nMAPPED METRICS DME NO LONGER HAS ({len(removed)}):")
+        print(f"\nMAPPING ROWS FOR METRICS DME NO LONGER HAS ({len(removed)}):")
         for m in removed:
             print(f"  {m}")
 
