@@ -375,6 +375,18 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalPotentiallyWideDirectionsReserveSpli
   EXPECT_EQ(317, sc.bp.p()->nWorkBatches);
 }
 
+// A widened direction of 2 GiB or more still reserves its widened tile, so the split round waits for
+// a fresh plan instead of being admitted on a truncated (2 GiB) or zero (4 GiB) channel count.
+TEST_F(EnqueueMicrotest, ScheduleP2p_WidenedDirectionFromTwoGiB_StillReservesSplit) {
+  for (ssize_t sendBytes : {ssize_t(2) << 30, ssize_t(4) << 30}) {
+    WidenedP2pScene sc(ncclFuncSend, sendBytes, ncclFuncRecv, ssize_t(4) << 20);
+    sc.bp.p()->nWorkBatches = 317;
+
+    ASSERT_EQ(ncclSuccess, sc.schedule(508 * kBatch)) << "sendBytes=" << sendBytes;
+    EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "sendBytes=" << sendBytes;
+    EXPECT_EQ(317, sc.bp.p()->nWorkBatches) << "sendBytes=" << sendBytes;
+  }
+}
 
 TEST_F(EnqueueMicrotest, ScheduleP2p_EqualSizeMixedNetP2p_ReservesBothTiles) {
   // Both direct tasks have a 128-channel policy cap and equal sizes, but the send connector is

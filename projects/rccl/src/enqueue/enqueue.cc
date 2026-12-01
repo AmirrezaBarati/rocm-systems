@@ -1485,7 +1485,9 @@ static int computeP2pChannels(ssize_t bytes, int nChannelsMin, int nChannelsMax,
 
   ssize_t minPartSize = nNodes > 1 ? stepSize / 2 : stepSize / 8;
   ssize_t maxPartSize = nNodes > 1 ? stepSize : stepSize * 32;
-  int nChannels = std::min<int>(nChannelsMin, divUp(bytes, minPartSize));
+  // Compare in ssize_t: with a one-byte minimum part the part count is the byte count, which does
+  // not fit an int from 2 GiB.
+  int nChannels = (int)std::min<ssize_t>(nChannelsMin, divUp(bytes, minPartSize));
   size_t partSize = std::max(minPartSize, divUp(bytes, nChannels));
   while (partSize > maxPartSize && nChannels <= nChannelsMax / 2) {
     nChannels *= 2;
