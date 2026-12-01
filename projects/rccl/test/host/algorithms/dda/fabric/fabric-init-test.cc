@@ -174,7 +174,6 @@ class FabricInitMicrotest : public FabricLedgerTest {
     FabricLedgerTest::SetUp();
     if (HasFatalFailure()) return;
     SetMicroEnvAbsent("RCCL_DDA_FABRIC_MAXBLOCKS");
-    SetMicroEnvAbsent("RCCL_DDA_FABRIC_BUFFER_SIZE");
     g_hostAllocs.Reset();
     // Host-to-host copies must land inside a tracked host block.
     g_hipMemcpy = g_hostAllocs.GuardHostCopies(g_hipMemcpy);
@@ -426,15 +425,6 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_PeerLayoutMismatch_SkipsWit
 
   ExpectNoFabricState(*comm_);
   EXPECT_EQ(create.calls, 0);
-}
-
-// The retired single-size CVAR no longer sizes or disables anything.
-TEST_F(FabricInitCommInitMicrotest, CommInit_LegacyBufferSizeEnv_IsIgnored) {
-  SetMicroEnv("RCCL_DDA_FABRIC_BUFFER_SIZE", "0");
-  ASSERT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
-
-  EXPECT_NE(comm_->ddaFabricMemHandler, nullptr);
-  EXPECT_EQ(comm_->ddaScratchBytes, static_cast<size_t>(kScratchBytes));
 }
 
 TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_PeersMapTheWholeScratch) {
